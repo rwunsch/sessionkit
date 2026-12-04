@@ -276,6 +276,12 @@ esac
     [ -f "$S/stt_not_installed" ] && printf 'stt    not installed\\n'
     exit 0 ;;
   "services install "*) touch "$S/speech" ;;
+  # The ears name their own settings file; a fresh install's says "listen": false.
+  "recording status")
+    if [ -f "$S/listen_off" ]; then echo '{"listen": false}' > "$S/ears.json"
+    else echo '{"listen": true}' > "$S/ears.json"; fi
+    echo "recording: off  (source: default)"
+    echo "file: $S/ears.json" ;;
 esac
 """,
 }

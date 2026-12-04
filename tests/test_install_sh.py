@@ -765,7 +765,29 @@ def test_setup_that_finishes_shows_no_steps_left_bullet(mac: FakeMac):
     r = mac.run("--yes")
     assert r.rc == 0, r.out
     assert "mail steps left" not in r.out
-    assert r.calls[-1] == "sessionkit setup"
+    steps = [c for c in r.calls if c != "ears recording status"]  # the end screen's read
+    assert steps[-1] == "sessionkit setup"
+
+
+# issue #11: a fresh install leaves the ear off, so the end screen names the one
+# step that turns it on; a host already listening is told nothing.
+def test_end_screen_names_listen_when_the_ear_is_off(mac: FakeMac):
+    mac.everything()
+    (mac.state / "setup").unlink()
+    mac.flag("listen_off")
+    r = mac.run("--yes")
+    assert r.rc == 0, r.out
+    end = r.out.split("Session Kit is installed.")[1]
+    assert "Hearing you is OFF until you turn it on" in end
+    assert "    ears services install --agent claude --listen\n" in end
+
+
+def test_end_screen_is_quiet_about_listen_when_the_ear_is_on(mac: FakeMac):
+    mac.everything()
+    (mac.state / "setup").unlink()
+    r = mac.run("--yes")
+    assert r.rc == 0, r.out
+    assert "Hearing you is OFF" not in r.out
 
 
 @pytest.mark.parametrize("rc", ["1", "2"])

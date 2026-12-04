@@ -792,7 +792,8 @@ list_step() {
         ears) say "🎤 ears install: the voice-activity model (2.3 MB)" ;;
         speech)
             say "👂 the speech server and the ears: calls and hearing you"
-            say "${INDENT}about 2.9 GB, plus its 1.2 GB venv; the microphone asks once"
+            say "${INDENT}about 2.9 GB, plus its 1.2 GB venv"
+            say "${INDENT}hearing stays off until you turn the microphone on"
             say "${INDENT}to skip it: --no-speech"
             if [[ -n "$PORT_HOLDER" ]]; then
                 say "${INDENT}port $SPEECH_PORT is held by $PORT_HOLDER:"
@@ -1211,6 +1212,11 @@ end_screen() {
         say "  the ears (about 4.1 GB):"
         say "    ears ${SPEECH_ARGV[*]}"
     fi
+    if listen_off; then
+        say "- Hearing you is OFF until you turn it on (an always-on microphone)."
+        say "  At the Mac, run this and allow the microphone prompt:"
+        say "    ears ${SPEECH_ARGV[*]} --listen"
+    fi
     [[ "$SETUP_LEFT" == yes ]] && print_setup_left
     if [[ "$HOOKS_LEFT" == yes ]]; then
         say "- Turn the mail hooks on, so a seat hears mail while idle"
@@ -1222,6 +1228,17 @@ end_screen() {
         say "  Check what serves it:"
         say "    ears services status"
     fi
+}
+
+# A fresh install leaves the room's ear off ("listen": false in ears.json): the
+# consent for an always-on microphone is typing --listen. True only when the file
+# says false, since a missing "listen" reads as on. The ears name their own file.
+listen_off() {
+    local ears conf
+    ears=${EARS:-$(find_tool ears)} || return 1
+    [[ -n "$ears" ]] || return 1
+    conf=$("$ears" recording status 2>/dev/null </dev/null | sed -n 's/^file: //p')
+    [[ -f "$conf" ]] && grep -qE '"listen": *false' "$conf"
 }
 
 # The mail steps setup left, one each: what the person does, never setup's
