@@ -11,6 +11,7 @@ from sessionkit import doctor as kit_doctor
 from sessionkit import launchd as kit_launchd
 from sessionkit import services as kit_services
 from sessionkit import setup as operator_setup
+from sessionkit import svcmgr as kit_svcmgr
 
 CTX = {"help_option_names": ["-h", "--help"]}
 
@@ -21,6 +22,11 @@ FAMILY = ("sessionmail", "sessiontools", "sessionphone", "sessionview", "session
 # version line, with no Claude plugin. `--version` lists them after the family.
 # FAMILY stays the five: install.sh's KIT_PLUGINS is held to it.
 APPS = ("settled",)
+# The libraries the kit depends on, like click: no command, no plugin, and
+# no `--version` line, so that output is unchanged. sessionplatform is the
+# platform layer (launchd / systemd --user) under the kit and, in time, under
+# every family package. tests/test_cli.py holds this list to pyproject.
+LIBS = ("sessionplatform",)
 NOT_INSTALLED = "not installed"
 
 
@@ -218,32 +224,38 @@ def _complete_names(_ctx: click.Context, _param: click.Parameter, incomplete: st
     """TAB: the names `list` shows, the groups, and `all`. Writes nothing, and
     on any error offers nothing, never a traceback."""
     try:
+        mgr = kit_svcmgr.current()
         try:
-            listed = kit_launchd.listed()
+            listed = mgr.listed()
         except (kit_launchd.Unreachable, kit_launchd.Failed):
             listed = {}
-        rows = kit_services.survey(listed=listed).rows
+        rows = kit_services.survey(listed=listed, mgr=mgr).rows
         return [w for w in kit_services.candidates(rows) if w.startswith(incomplete)]
     except Exception:  # noqa: BLE001 - completion must never print a traceback
         return []
 
 
-def _unreachable(e: Exception) -> SystemExit:
-    click.echo(
-        f"sessionkit service: launchd's {kit_launchd.domain()} cannot be reached "
-        f"from this shell: {e}",
-        err=True,
-    )
+def _manager():
+    """The service manager here (svcmgr.current()), or exit 3 saying none is."""
+    try:
+        return kit_svcmgr.current()
+    except kit_svcmgr.NoManager as e:
+        click.echo(f"sessionkit service: {e}", err=True)
+        raise SystemExit(SERVICE_UNREACHABLE) from None
+
+
+def _unreachable(e: Exception, mgr) -> SystemExit:
+    click.echo(f"sessionkit service: {mgr.unreachable_words(e)}", err=True)
     return SystemExit(SERVICE_UNREACHABLE)
 
 
-def _survey() -> kit_services.Survey:
+def _survey(mgr) -> kit_services.Survey:
     try:
-        return kit_services.survey()
+        return kit_services.survey(mgr=mgr)
     except kit_launchd.Unreachable as e:
-        raise _unreachable(e) from None
+        raise _unreachable(e, mgr) from None
     except kit_launchd.Failed as e:
-        click.echo(f"sessionkit service: launchctl list failed: {e}", err=True)
+        click.echo(f"sessionkit service: {mgr.list_failed_words()}: {e}", err=True)
         raise SystemExit(SERVICE_FAILED) from None
 
 
@@ -299,7 +311,7 @@ def service_list(as_json: bool) -> None:
     Read-only. Exit 0, 1 launchctl failed, 3 launchd cannot be reached from
     this shell.
     """
-    _print_list(_survey(), as_json)
+    _print_list(_survey(_manager()), as_json)
 
 
 @service.command(name="status", context_settings=CTX)
@@ -313,7 +325,8 @@ def service_status(words: tuple[str, ...], as_json: bool) -> None:
     Read-only. Exit 0, 1 launchctl failed, 2 no such service, 3 launchd
     cannot be reached from this shell.
     """
-    survey = _survey()
+    mgr = _manager()
+    survey = _survey(mgr)
     if not words:
         _print_list(survey, as_json)
         return
@@ -326,23 +339,19 @@ def service_status(words: tuple[str, ...], as_json: bool) -> None:
         printed = None
         if row.label and row.loaded:
             try:
-                printed = kit_launchd.printed(row.label)
+                printed = mgr.printed(row.label)
             except kit_launchd.Unreachable:
                 code = SERVICE_UNREACHABLE
             except kit_launchd.Failed:
                 pass
-        blocks.append("\n".join(kit_services.long_form(row, printed)))
+        blocks.append("\n".join(kit_services.long_form(row, printed, mgr=mgr)))
     click.echo("\n\n".join(blocks))
     if code:
-        click.echo(
-            f"launchd's {kit_launchd.domain()} cannot be reached from this shell: "
-            "pid and last exit are launchctl list's.",
-            err=True,
-        )
+        click.echo(mgr.status_unreachable_words(), err=True)
     raise SystemExit(code)
 
 
-def _why_not(row) -> str | None:
+def _why_not(row, mgr) -> str | None:
     """Why ROW cannot be restarted, or None when it can."""
     if row.state == kit_services.BAD:
         return f"bad file ({row.note}): {row.file}"
@@ -354,7 +363,7 @@ def _why_not(row) -> str | None:
         if row.installed:
             return (
                 "not loaded, so there is nothing to restart. Load it with: "
-                f"launchctl bootstrap {kit_launchd.domain()} {row.plist}"
+                f"{mgr.load_hint(row.label, row.plist)}"
             )
         install = row.data.get("install") if row.file else None
         return f"not installed: {install}" if install else "not installed"
@@ -386,13 +395,14 @@ def service_restart(words: tuple[str, ...], yes: bool, force: bool) -> None:
     loaded, disabled, a live call, an answer of no, --yes needed), 3 launchd cannot be
     reached from this shell.
     """
-    survey = _survey()
+    mgr = _manager()
+    survey = _survey(mgr)
     targets = _resolve(words, survey.rows)
     names = {r.package for r in survey.rows}
     many = len(targets) > 1 or any(w == "all" or w in names for w in words)
     acting, skipped = [], []
     for row in targets:
-        why = _why_not(row)
+        why = _why_not(row, mgr)
         (skipped if why else acting).append((row, why))
     if not many and skipped:
         row, why = skipped[0]
@@ -434,11 +444,11 @@ def service_restart(words: tuple[str, ...], yes: bool, force: bool) -> None:
     failed = False
     for row in acting:
         try:
-            ran = kit_launchd.kickstart(row.label)
+            ran = mgr.restart(row.label)
         except kit_launchd.Unreachable as e:
             click.echo(f"sessionkit service: {row.fullname}: {e}", err=True)
-            click.echo("This shell cannot reach launchd. From Terminal.app, run:", err=True)
-            click.echo(f"  launchctl kickstart -k gui/$(id -u)/{row.label}", err=True)
+            for line in mgr.restart_fallback(row.label):
+                click.echo(line, err=True)
             raise SystemExit(SERVICE_UNREACHABLE) from None
         except kit_launchd.Failed as e:
             ran = kit_launchd.Ran(1, str(e))

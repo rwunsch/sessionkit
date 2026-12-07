@@ -7,7 +7,8 @@ carries. The kit walks the tree and keeps no list of what is in or out: a
 package adds a service by writing a file. Each package's own install writes
 its files; the kit writes none.
 
-launchd adds state, never discovery (launchd.py). The one use of the
+The service manager adds state, never discovery: launchd on macOS,
+systemd --user on Linux, picked by svcmgr.current(). The one use of the
 `dev.sessionkit.` prefix is the transition: a kit job that no file claims
 yet is still listed in its package's group, and a footer counts such jobs.
 
@@ -25,7 +26,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sessionkit import launchd
+from sessionkit import launchd, svcmgr
 
 SCHEMA_VERSION = 1
 PACKAGES = ("kit", "mail", "phone", "tools", "view", "voice")
@@ -268,8 +269,12 @@ def _launchd_state(
 
 
 def file_row(
-    sf: ServiceFile, listed: dict[str, launchd.Listed], home: Path | None
+    sf: ServiceFile,
+    listed: dict[str, launchd.Listed],
+    home: Path | None,
+    mgr: svcmgr.Launchd | svcmgr.SystemdUser | None = None,
 ) -> Row:
+    mgr = mgr or svcmgr.current()
     row = Row(sf.name, sf.package, BAD, GLYPH_FAULT, file=sf.path, data=sf.data)
     if sf.problems:
         row.note = sf.problems[0]
@@ -286,8 +291,8 @@ def file_row(
     job = listed.get(label)
     row.loaded = job is not None
     row.pid, row.status = (job.pid, job.status) if job else (None, None)
-    row.plist = launchd.plist_path(label, home)
-    plist = launchd.plist(label, home)
+    row.plist = mgr.job_path(label, home)
+    plist = mgr.job(label, home)
     row.installed = plist is not None or row.plist.exists()
     hint = f"not installed: {sf.data['install']}"
     row.glyph, row.state, row.note = _launchd_state(
@@ -305,18 +310,24 @@ def split_label(label: str) -> tuple[str, str]:
     return (package, name) if name else ("kit", rest)
 
 
-def transition_row(label: str, job: launchd.Listed | None, home: Path | None) -> Row:
-    """A kit job that no file claims yet: listed from launchd alone."""
+def transition_row(
+    label: str,
+    job: launchd.Listed | None,
+    home: Path | None,
+    mgr: svcmgr.Launchd | svcmgr.SystemdUser | None = None,
+) -> Row:
+    """A kit job that no file claims yet: listed from the manager alone."""
+    mgr = mgr or svcmgr.current()
     package, name = split_label(label)
-    plist = launchd.plist(label, home)
-    path = launchd.plist_path(label, home)
+    plist = mgr.job(label, home)
+    path = mgr.job_path(label, home)
     row = Row(name, package, DOWN, GLYPH_FAULT, label=label, plist=path)
     row.loaded = job is not None
     row.pid, row.status = (job.pid, job.status) if job else (None, None)
     row.installed = plist is not None or path.exists()
     row.kind = _plist_kind(plist)
     if job is not None and not row.installed:
-        row.glyph, row.state, row.note = GLYPH_FAULT, STRAY, "no plist on disk"
+        row.glyph, row.state, row.note = GLYPH_FAULT, STRAY, f"no {mgr.file_word} on disk"
         return row
     row.glyph, row.state, row.note = _launchd_state(
         job, plist, row.kind, True, "not installed"
@@ -355,12 +366,16 @@ def sort_key(row: Row) -> tuple:
 
 
 def survey(
-    home: Path | None = None, listed: dict[str, launchd.Listed] | None = None
+    home: Path | None = None,
+    listed: dict[str, launchd.Listed] | None = None,
+    mgr: svcmgr.Launchd | svcmgr.SystemdUser | None = None,
 ) -> Survey:
-    """The rows `list` shows. LISTED is `launchctl list` (read here when
-    None; raises launchd.Unreachable or launchd.Failed)."""
+    """The rows `list` shows. LISTED is the manager's jobs, `launchctl list`
+    on macOS (read here when None; raises launchd.Unreachable or
+    launchd.Failed). MGR is svcmgr.current() when None."""
+    mgr = mgr or svcmgr.current()
     if listed is None:
-        listed = launchd.listed()
+        listed = mgr.listed(home)
     files = load_all(root(home))
     rows, unmarked, claimed = [], {}, set()
     for sf in files:
@@ -369,11 +384,11 @@ def survey(
             continue
         if sf.label:
             claimed.add(sf.label)
-        rows.append(file_row(sf, listed, home))
+        rows.append(file_row(sf, listed, home, mgr))
     kit_jobs = {label for label in listed if label.startswith(launchd.PREFIX)}
-    kit_jobs |= set(launchd.plist_labels(home))
+    kit_jobs |= set(mgr.job_labels(home))
     loose = sorted(kit_jobs - claimed)
-    rows += [transition_row(label, listed.get(label), home) for label in loose]
+    rows += [transition_row(label, listed.get(label), home, mgr) for label in loose]
     rows.sort(key=sort_key)
     return Survey(rows, unmarked, len(loose))
 
@@ -555,10 +570,12 @@ def long_form(
     printed: launchd.Printed | None = None,
     home: Path | None = None,
     listen: Listen | None = None,
+    mgr: svcmgr.Launchd | svcmgr.SystemdUser | None = None,
 ) -> list[str]:
     """`status NAME`: one field per line. LISTEN finds who listens on a
     port (default: lsof)."""
     listen = listen or lsof_listen
+    mgr = mgr or svcmgr.current()
     lines = [f"name: {row.fullname}"]
     if row.label:
         lines.append(f"label: {row.label}")
@@ -591,9 +608,12 @@ def long_form(
                 f"listening: {', '.join(heard) if heard else 'nothing on that port'}"
             )
     if row.plist:
-        lines.append(f"plist: {row.plist}{'' if row.installed else ' (not on disk)'}")
-    plist = launchd.plist(row.label, home) if row.label else None
-    for path in _logs(row, plist):
+        on_disk = "" if row.installed else " (not on disk)"
+        lines.append(f"{mgr.file_word}: {row.plist}{on_disk}")
+    plist = mgr.job(row.label, home) if row.label else None
+    logs = _logs(row, plist)
+    hint = mgr.log_hint(row.label) if row.label and not logs else None
+    for path in logs + ([hint] if hint else []):
         lines.append(f"log: {path}")
     for key in ("install", "uninstall", "description", "note"):
         value = row.data.get(key) if row.file else None
@@ -608,7 +628,9 @@ def long_form(
 
 
 def phone_bot_envs(
-    home: Path | None = None, loaded: Iterable[str] = ()
+    home: Path | None = None,
+    loaded: Iterable[str] = (),
+    mgr: svcmgr.Launchd | svcmgr.SystemdUser | None = None,
 ) -> tuple[list[dict], list[str]]:
     """(envs, strays) for the phone bots of this Mac. ENVS is the environment
     each bot runs with: its plist's EnvironmentVariables, read from
@@ -616,12 +638,14 @@ def phone_bot_envs(
     sessionphone's own guard, this shell's environment stands in only when
     bot plists are there and not one of them reads. STRAYS are the LOADED
     labels (launchd lists them) with no plist on disk: their environment
-    cannot be read at all."""
+    cannot be read at all. On Linux the plist is the systemd unit, its
+    Environment= lines read as EnvironmentVariables."""
+    mgr = mgr or svcmgr.current()
     bot = f"{launchd.PREFIX}phone.bot."
-    on_disk = [label for label in launchd.plist_labels(home) if label.startswith(bot)]
+    on_disk = [label for label in mgr.job_labels(home) if label.startswith(bot)]
     envs = []
     for label in on_disk:
-        env = (launchd.plist(label, home) or {}).get("EnvironmentVariables")
+        env = (mgr.job(label, home) or {}).get("EnvironmentVariables")
         if isinstance(env, dict) and env:
             envs.append(env)
     if on_disk and not envs:

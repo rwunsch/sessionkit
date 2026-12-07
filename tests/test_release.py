@@ -110,6 +110,16 @@ def clone(tmp_path: Path) -> Path:
     for tag in git(repo, "tag", "-l").split():
         git(repo, "tag", "-d", tag)
     assert git(repo, "remote").strip() == ""
+    # uv.lock names sessionplatform at ../sessionplatform ([tool.uv.sources])
+    # until it is published: lay the sibling checkout beside the clone, so
+    # `uv lock --check` can read it there.
+    sibling = ROOT.parent / "sessionplatform"
+    if sibling.is_dir():
+        shutil.copytree(
+            sibling,
+            tmp_path / "sessionplatform",
+            ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".ruff_cache", ".pytest_cache"),
+        )
     return repo
 
 

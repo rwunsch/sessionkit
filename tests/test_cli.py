@@ -79,7 +79,8 @@ def test_version_lists_exactly_the_family_and_apps_pyproject_depends_on() -> Non
     # neither family nor app turns this red (SK-258: a `session` prefix filter
     # let settled through unnamed).
     names = [re.match(r"[A-Za-z0-9._-]+", d).group(0) for d in deps]
-    assert [*cli.FAMILY, *cli.APPS] == [n for n in names if n != "click"]
+    # cli.LIBS (sessionplatform) is a library like click: named there, not printed.
+    assert [*cli.FAMILY, *cli.APPS, *cli.LIBS] == [n for n in names if n != "click"]
 
 
 def test_the_apps_are_the_ruled_apps_and_not_family() -> None:

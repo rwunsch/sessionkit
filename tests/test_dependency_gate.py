@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from _ruled_deps import APPS, FAMILY, FAMILY_RULED, RULED, drift
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -161,12 +162,32 @@ def test_lock_records_the_ruled_list() -> None:
     _fail_on(drift(_lock_requires_dist(kit), "uv.lock (the kit's requires-dist)"))
 
 
+def _local_sources(kit: dict) -> set[str]:
+    """The kit's dependencies uv.lock resolves from a local folder
+    ([tool.uv.sources]): uv records their path, not their version floor."""
+    return {
+        canonicalize_name(e["name"])
+        for e in kit.get("metadata", {}).get("requires-dist", [])
+        if "editable" in e or "path" in e
+    }
+
+
+def _floorless(raw: str, local: set[str]) -> str:
+    """RAW as a requirement string, its version floor dropped when it is local."""
+    req = Requirement(raw)
+    if canonicalize_name(req.name) in local:
+        req.specifier = SpecifierSet()
+    return str(req)
+
+
 def test_lock_agrees_with_pyproject() -> None:
     # uv.lock records the requires-dist it was locked against. If pyproject
     # changed since, the two differ and the lock is stale: re-run `uv lock`.
+    # A dependency from a local source is held by name and extras alone.
     (kit,) = _locked(_lock(), "sessionkit")
-    locked = {str(Requirement(r)) for r in _lock_requires_dist(kit)}
-    declared = {str(Requirement(d)) for d in _pyproject_deps()}
+    local = _local_sources(kit)
+    locked = {_floorless(r, local) for r in _lock_requires_dist(kit)}
+    declared = {_floorless(d, local) for d in _pyproject_deps()}
     assert locked == declared, (
         f"uv.lock is stale against pyproject.toml (re-run `uv lock`): "
         f"pyproject only: {sorted(declared - locked)}; uv.lock only: {sorted(locked - declared)}"

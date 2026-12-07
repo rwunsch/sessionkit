@@ -48,7 +48,8 @@ PACKAGE_OF_MODULE = {
 }
 
 #: settled answers --help and has no page (docs/components.md says so).
-NO_PAGE = {"settled"}
+#: sessionpager is pager under a second name (Debian ships /usr/bin/pager): pager.md covers it.
+NO_PAGE = {"settled", "sessionpager"}
 
 #: entry points whose commands get no page here. sessionphone.dctools:main runs
 #: the phone's dc-* tools (dc-say, dc-answer, ...), one target for all of them.

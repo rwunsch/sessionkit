@@ -1,7 +1,7 @@
 """`make install-dev`: the whole kit from the checkouts beside it.
 
 scripts/install_dev.py builds ONE `uv tool install`: this checkout
---editable, four siblings --with-editable, sessionview --with (built), each an
+--editable, five siblings --with-editable, sessionview --with (built), each an
 absolute path, the extras as the kit's pyproject names them, always
 --reinstall and --python. It checks every sibling before uv runs, and after a
 real install reads the env to say where each package came from.
@@ -31,13 +31,15 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "install_dev.py"
 SIBLINGS = [
+    "sessionplatform",
     "sessionmail",
     "sessiontools",
     "sessionphone",
     "sessionvoice",
+    "settled",
     "sessionview",
 ]
-SIX = ["sessionkit", *SIBLINGS]
+ALL = ["sessionkit", *SIBLINGS]
 
 _spec = importlib.util.spec_from_file_location("install_dev", SCRIPT)
 install_dev = importlib.util.module_from_spec(_spec)
@@ -88,7 +90,7 @@ def _sibling(src: Path, folder: str, name: str | None = None) -> Path:
 
 @pytest.fixture
 def src(tmp_path: Path) -> Path:
-    """A folder of clones: the five siblings, each a minimal pyproject."""
+    """A folder of clones: the six siblings, each a minimal pyproject."""
     src = tmp_path / "clones"
     for name in SIBLINGS:
         _sibling(src, name)
@@ -159,10 +161,12 @@ def test_dry_run_prints_the_whole_command_and_calls_no_uv(
     assert argv == [
         "uv", "tool", "install", "--reinstall", "--python", _kit_python(),
         "--editable", str(ROOT),
+        "--with-editable", str(src / "sessionplatform"),
         "--with-editable", str(src / "sessionmail"),
         "--with-editable", str(src / "sessiontools"),
         "--with-editable", f"{src / 'sessionphone'}[media]",
         "--with-editable", f"{src / 'sessionvoice'}[capture]",
+        "--with-editable", f"{src / 'settled'}[kit]",
         "--with", str(src / "sessionview"),
     ]  # fmt: skip
     assert "--force" not in argv
@@ -184,7 +188,7 @@ def test_every_checkout_is_absolute_even_from_a_relative_src(
         for i, a in enumerate(argv)
         if a in {"--editable", "--with-editable", "--with"}
     ]
-    assert len(paths) == 6
+    assert len(paths) == 8  # the kit + 7 checkouts (settled included)
     for path in paths:
         assert Path(re.sub(r"\[[^\]]*\]$", "", path)).is_absolute(), path
     assert str(src / "sessionview") in paths
@@ -290,7 +294,7 @@ def test_a_sibling_named_with_another_spelling_of_its_name_passes(src: Path) -> 
 # --- a real run: the report is read from the env -----------------------------------
 
 
-def test_a_real_run_reports_five_editable_and_sessionview_built(
+def test_a_real_run_reports_six_editable_and_sessionview_built(
     src: Path, env: dict[str, str]
 ) -> None:
     result = _run(env, "--src", str(src))
@@ -303,6 +307,7 @@ def test_a_real_run_reports_five_editable_and_sessionview_built(
     )
     assert rows == {
         "sessionkit": "editable",
+        "sessionplatform": "editable",
         "sessionmail": "editable",
         "sessiontools": "editable",
         "sessionphone": "editable",

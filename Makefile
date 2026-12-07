@@ -19,7 +19,7 @@ install:  ## put sessionkit on the PATH, editable (uv tool install -e .)
 # install.sh), DRY_RUN=1 prints the uv command and changes nothing. The
 # target's name is written on its own line below and nowhere else, so a rename
 # is one line; that is why it is not listed in .PHONY.
-install-dev:  ## the whole kit from your clones: this one and four editable, sessionview built (SRC= PYTHON= DRY_RUN=1)
+install-dev:  ## the whole kit from your clones: this one and five editable (sessionplatform first), sessionview built (SRC= PYTHON= DRY_RUN=1)
 	@python3 scripts/install_dev.py $(if $(SRC),--src "$(SRC)") $(if $(PYTHON),--python "$(PYTHON)") $(if $(DRY_RUN),--dry-run)
 
 test:  ## the pytest suite

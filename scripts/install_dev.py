@@ -3,16 +3,16 @@
 
     python3 scripts/install_dev.py [--src DIR] [--python VER] [--dry-run]
 
-One `uv tool install` puts all six packages in the `sessionkit` tool env:
+One `uv tool install` puts all seven packages in the `sessionkit` tool env:
 
     sessionkit                                  this checkout, --editable
-    sessionmail sessiontools sessionphone sessionvoice
+    sessionplatform sessionmail sessiontools sessionphone sessionvoice settled
                                                 DIR/<name>, --with-editable
     sessionview                                 DIR/<name>, --with (built)
 
 DIR is the folder that holds your clones: --src, else $SRC, else this repo's
-parent (the same rule as scripts/command_docs.py). settled and click are not
-checkouts; they come from the package index, as in any install.
+parent (the same rule as scripts/command_docs.py). settled is a checkout too
+(DIR/settled, --with-editable); click is not, and comes from the package index.
 
 Why each part of the command is what it is:
 
@@ -37,7 +37,7 @@ pyproject.toml's [project].name is that package. Any miss is named, with the
 path looked at, and uv is never called. --dry-run runs the checks, prints the
 uv command, and changes nothing.
 
-After the install, it reads the env itself and prints where each of the six
+After the install, it reads the env itself and prints where each of the seven
 packages came from (editable, built or index, with the path), then what to
 restart: a process that is already running keeps the code it started with.
 
@@ -78,10 +78,14 @@ ROOT = Path(__file__).resolve().parent.parent
 KIT = "sessionkit"
 #: the siblings, in the order they are passed to uv, and how each is installed
 SIBLINGS = {
+    # the platform layer the others stand on (launchd / systemd --user)
+    "sessionplatform": "editable",
     "sessionmail": "editable",
     "sessiontools": "editable",
     "sessionphone": "editable",
     "sessionvoice": "editable",
+    # the settings desk: editable so the port's fixes are what runs
+    "settled": "editable",
     # its commands need the _data folder only a build makes (see above)
     "sessionview": "built",
 }
