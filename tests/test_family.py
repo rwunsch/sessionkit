@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHILD_SCRIPTS = {
     "message": "sessionmail.message:cli",
     "pager": "sessionmail.pager:cli",
+    "sessionpager": "sessionmail.pager:cli",   # `pager` under a name nothing else uses (Debian's /usr/bin/pager is less)
     "memory": "sessionmail.memory:cli",
     "session": "sessiontools.cli:main",
     "sessionphone": "sessionphone.cli:main",
@@ -180,7 +181,7 @@ def test_the_kit_installs_exactly_these_commands() -> None:
     dc = sorted(n for n in scripts if n.startswith("dc-"))
     assert len(dc) == 17
     assert sorted(n for n in scripts if not n.startswith("dc-")) == sorted([
-        "sessionkit", "message", "pager", "memory", "session", "sessionphone",
+        "sessionkit", "message", "pager", "sessionpager", "memory", "session", "sessionphone",
         "sessionview", "ears", "ears-serve", "mouth", "talk", "sessionvoice-web",
         "settled",
     ])
