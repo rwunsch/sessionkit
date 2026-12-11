@@ -131,6 +131,10 @@ case "$2" in
 esac
 exit 113
 """,
+    # Never asked on a Mac. It is here, and SESSIONKIT_SYSTEMCTL names it, so a
+    # run whose uname says Linux can never reach the real systemctl of the
+    # machine running the tests: the Linux check asks this stub, which logs.
+    "systemctl": LOG + "exit 1\n",
     "curl": LOG
     + """url=""
 for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
@@ -488,6 +492,7 @@ class FakeMac:
             "STUB_BREW_ENV": str(self.brew_env),
             "STUB_MIC_ENV": str(self.mic_env),
             "STUB_TOOLS": str(self.tools),
+            "SESSIONKIT_SYSTEMCTL": str(self.sys / "systemctl"),
             "FAKE_BREW_DIR": str(self.brew_dir),
             "NO_COLOR": "1",
             "TERM": "dumb",

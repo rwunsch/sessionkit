@@ -1497,7 +1497,8 @@ def test_check_with_yes_is_usage(mac: FakeMac, args):
     ("flag", "content", "line"),
     [
         ("uid", "0", "🛑 Run this as yourself, without sudo."),
-        ("os", "Linux", "🛑 Session Kit's installer is for macOS."),
+        # Linux is checked (tests/test_install_linux.py); another system is not.
+        ("os", "FreeBSD", "🛑 Session Kit's installer is for macOS, and its check for macOS and"),
     ],
 )
 def test_check_cannot_check_here_exits_3(mac: FakeMac, flag, content, line):
@@ -1734,8 +1735,9 @@ RUNS = {
     ),
     "not macOS": (lambda m: (m.flag("os", "Linux"), m)[1], lambda m: m.run()),
     "as root": (lambda m: (m.flag("uid", "0"), m)[1], lambda m: m.run()),
-    "check, not macOS": (
-        lambda m: (m.flag("os", "Linux"), m)[1],
+    # The Linux check's own runs are tests/test_install_linux.py's.
+    "check, not macOS or Linux": (
+        lambda m: (m.flag("os", "FreeBSD"), m)[1],
         lambda m: m.run("--check"),
     ),
 }

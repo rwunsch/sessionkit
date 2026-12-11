@@ -7,7 +7,9 @@
 # It checks this Mac, lists what it will install, in order, and asks before it
 # installs anything. With --check it is the kit's doctor: it runs the same
 # checks, prints the command that adds each missing thing, installs nothing
-# and asks nothing. The question reads /dev/tty, never stdin: under
+# and asks nothing. On Linux it installs nothing, but --check runs there
+# too, and names what the kit needs from that machine (check_linux). The
+# question reads /dev/tty, never stdin: under
 # `curl | bash`, stdin is the rest of this script. With no terminal it refuses
 # unless --yes is given. It never runs sudo: Homebrew's own installer is the one
 # step that asks for a password, and it runs first, after the yes.
@@ -61,6 +63,13 @@ PLUGIN=sessionkit@sessionkit
 # are cli.FAMILY, in its order (tests/test_install_sh.py holds them to it).
 KIT_PLUGINS=(sessionkit sessionmail sessiontools sessionphone sessionview sessionvoice)
 BREW_SET=(tmux ffmpeg notmuch)
+# --check on Linux reads its system files under LINUX_ROOT: /etc/os-release,
+# /proc/version, /mnt/wslg and /run/systemd/system, and ldconfig under /sbin
+# and /usr/sbin when it is not on PATH. Empty on a real machine; the tests
+# point their copy at a scratch folder (tests/_fakelinux.py).
+LINUX_ROOT=
+# The oldest Python the kit runs on, as uv is asked for one.
+LINUX_PYTHON_MIN=3.11
 # Every line it prints fits in 76 columns (tests/test_install_sh.py). Two come
 # from outside: a port holder's name, as ps gives it, is cut to the room its
 # lines leave; the first line of a refusal from pager is folded to fit.
@@ -155,12 +164,14 @@ Options:
     --check        check this Mac: what is missing, and the command that
                    adds each one. It installs nothing and asks nothing:
         curl -fsSL $SCRIPT_URL | bash -s -- --check
+                   On Linux it checks what the kit needs from the machine;
+                   the install itself refuses there.
     -h, --help     this help
 
 Exits: 0 installed, nothing to do, or a dry run; 1 a step failed; 2 usage;
-3 refused before installing; 4 you said no.
+3 refused before installing (on Linux, always); 4 you said no.
 With --check: 0 nothing is missing; 1 something is missing; 2 usage;
-3 this Mac cannot be checked (not macOS, or run as root).
+3 this machine cannot be checked (not macOS or Linux, or run as root).
 
 Step by step instead: INSTALL.md, at
     $REPO_URL
@@ -248,18 +259,194 @@ uv_rc_files() {
 
 # --- Refusals before the checks ----------------------------------------------
 
+# OS is uname's answer, read once by main. On Linux the install refuses and
+# --check goes on, to check_linux.
 refuse_early() {
-    if [[ "$(uname -s 2>/dev/null)" != Darwin ]]; then
-        say "🛑 Session Kit's installer is for macOS. On Linux, which is untested,"
-        say "go step by step with INSTALL.md, at:"
+    if [[ "$OS" == Linux && "$CHECK" != yes ]]; then
+        say "🛑 Session Kit's installer is for macOS. On Linux it installs nothing."
+        say "Check this Linux instead, read-only: what is missing, and its fix:"
+        say "    curl -fsSL $SCRIPT_URL | bash -s -- --check"
+        say "or, with the kit installed: sessionkit doctor. Then go step by step"
+        say "with INSTALL.md, at:"
+        say "    $REPO_URL"
+        exit "$EXIT_REFUSED"
+    fi
+    if [[ "$OS" != Darwin && "$OS" != Linux ]]; then
+        say "🛑 Session Kit's installer is for macOS, and its check for macOS and"
+        say "Linux. Go step by step with INSTALL.md, at:"
         say "    $REPO_URL"
         exit "$EXIT_REFUSED"
     fi
     if [[ "$(id -u 2>/dev/null)" == 0 || -n "${SUDO_USER:-}" ]]; then
         say "🛑 Run this as yourself, without sudo."
-        say "Homebrew asks for your password itself."
+        if [[ "$OS" == Darwin ]]; then
+            say "Homebrew asks for your password itself."
+        else
+            say "The check reads your own tools and your own user services."
+        fi
         exit "$EXIT_REFUSED"
     fi
+}
+
+# --- --check on Linux: what the kit needs from the machine, read-only ---------
+#
+# One row per need, found or missing, and under each missing one the line
+# that adds it: on Debian, Ubuntu and their derivatives, an apt line; on any
+# other distribution, the package's upstream name, for its own package
+# manager. It prints those lines and runs none of them: no sudo, no apt.
+# It does not check the kit itself (Claude Code, the plugins, setup, the
+# speech server): on Linux they go by hand, with INSTALL.md.
+
+# ID, VERSION_ID and whether apt is the package manager, from os-release.
+linux_os_release() {
+    LINUX_ID="" LINUX_VERSION="" LINUX_APT=no
+    local f="$LINUX_ROOT/etc/os-release" key value like=""
+    [[ -r "$f" ]] || return 0
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+        value=${value#[\"\']}
+        value=${value%[\"\']}
+        case "$key" in
+            ID) LINUX_ID=$value ;;
+            VERSION_ID) LINUX_VERSION=$value ;;
+            ID_LIKE) like=$value ;;
+        esac
+    done <"$f"
+    case " $LINUX_ID $like " in
+        *" debian "* | *" ubuntu "*) LINUX_APT=yes ;;
+    esac
+    return 0
+}
+
+# The line that adds a package, printed, never run: apt's on Debian and
+# Ubuntu; elsewhere its upstream name ($2), for the reader's own manager.
+linux_remedy() {
+    if [[ "$LINUX_APT" == yes ]]; then
+        say "${REMEDY}sudo apt install $1"
+    else
+        say "${REMEDY}$2, from your distribution's packages"
+        say "${REMEDY_MORE}(the install command is your package manager's)"
+    fi
+}
+
+# A row for a command on PATH: $1 the command, $2 the row's words, $3 the
+# apt package, $4 the upstream name, $5 "optional" when it never counts.
+linux_command_row() {
+    if command -v "$1" >/dev/null 2>&1; then
+        say "$2: $(found found)"
+        return 0
+    fi
+    say "$2: $(missing missing)"
+    [[ "${5:-}" == optional ]] || MISSING_ROWS=$((MISSING_ROWS + 1))
+    linux_remedy "$3" "$4"
+}
+
+check_linux() {
+    MISSING_ROWS=0
+    local where="" version="" wsl=no
+    linux_os_release
+    [[ -r "$LINUX_ROOT/proc/version" ]] && version=$(<"$LINUX_ROOT/proc/version")
+    case "$version" in
+        *[Mm]icrosoft*)
+            wsl=yes
+            where=" on WSL"
+            [[ -d "$LINUX_ROOT/mnt/wslg" ]] && where=" on WSL2 (WSLg audio)"
+            ;;
+    esac
+    say "🐧 Linux: ${LINUX_ID:-unknown}${LINUX_VERSION:+ $LINUX_VERSION}$where"
+
+    # systemd --user runs the kit's services. Asked once, read-only, through
+    # the kit's own seam (SESSIONKIT_SYSTEMCTL), as sessionkit service does.
+    local systemctl=${SESSIONKIT_SYSTEMCTL:-systemctl}
+    if [[ ! -d "$LINUX_ROOT/run/systemd/system" ]]; then
+        say "🔧 systemd --user: $(missing "missing (systemd is not running)")"
+        MISSING_ROWS=$((MISSING_ROWS + 1))
+        if [[ "$wsl" == yes ]]; then
+            say "${REMEDY}in /etc/wsl.conf, under [boot]: systemd=true; then, in Windows:"
+            say "${REMEDY_MORE}wsl --shutdown"
+        else
+            say "${REMEDY}the kit's services run under systemd --user: your distribution's"
+            say "${REMEDY_MORE}docs say how to boot with systemd"
+        fi
+    elif "$systemctl" --user show-environment >/dev/null 2>&1 </dev/null; then
+        say "🔧 systemd --user: $(found found)"
+    else
+        say "🔧 systemd --user: $(missing "missing (systemctl --user does not answer)")"
+        MISSING_ROWS=$((MISSING_ROWS + 1))
+        say "${REMEDY}open a login session of your own (not su or sudo), then check:"
+        say "${REMEDY_MORE}systemctl --user show-environment"
+    fi
+
+    UV=$(find_tool uv) || UV=""
+    if [[ -n "$UV" ]]; then
+        say "🐍 uv: $(found found)$(version_of uv)"
+    else
+        say "🐍 uv: $(missing missing)"
+        MISSING_ROWS=$((MISSING_ROWS + 1))
+        remedy uv
+    fi
+
+    # A Python uv can use, asked read-only: no project, no download.
+    local py="" pyv=""
+    if [[ -z "$UV" ]]; then
+        say "🐍 Python $LINUX_PYTHON_MIN+ for uv: not checked (no uv to ask)"
+    elif py=$("$UV" python find --no-project --no-python-downloads ">=$LINUX_PYTHON_MIN" 2>/dev/null </dev/null) && [[ -n "$py" ]]; then
+        pyv=$("$py" --version 2>/dev/null </dev/null) && pyv=${pyv#Python }
+        say "🐍 Python $LINUX_PYTHON_MIN+ for uv: $(found found)${pyv:+, $pyv}"
+    else
+        say "🐍 Python $LINUX_PYTHON_MIN+ for uv: $(missing missing)"
+        MISSING_ROWS=$((MISSING_ROWS + 1))
+        say "${REMEDY}uv python install $KIT_PYTHON"
+    fi
+
+    linux_command_row tmux "🪟 tmux" tmux tmux
+    linux_command_row ffmpeg "🎧 ffmpeg" ffmpeg ffmpeg
+    linux_command_row notmuch "📨 notmuch (optional: sessionmail falls back)" notmuch notmuch optional
+
+    # PortAudio, for the voice: sounddevice's Linux wheel brings none. Read
+    # ldconfig's whole list first, then match: the C++ binding,
+    # libportaudiocpp, is not the library.
+    local ldconfig="" p libs=""
+    ldconfig=$(command -v ldconfig 2>/dev/null) || ldconfig=""
+    if [[ -z "$ldconfig" ]]; then
+        for p in "$LINUX_ROOT/sbin/ldconfig" "$LINUX_ROOT/usr/sbin/ldconfig"; do
+            if [[ -x "$p" ]]; then
+                ldconfig=$p
+                break
+            fi
+        done
+    fi
+    if [[ -z "$ldconfig" ]]; then
+        say "🔊 PortAudio (for the voice): not checked (no ldconfig)"
+    else
+        libs=$("$ldconfig" -p 2>/dev/null </dev/null)
+        if grep -q 'libportaudio\.so' <<<"$libs"; then
+            say "🔊 PortAudio (for the voice): $(found found)"
+        else
+            say "🔊 PortAudio (for the voice): $(missing missing)"
+            MISSING_ROWS=$((MISSING_ROWS + 1))
+            linux_remedy libportaudio2 portaudio
+        fi
+    fi
+
+    linux_command_row pactl "🔉 pactl (PulseAudio or PipeWire client)" pulseaudio-utils "pulseaudio's pactl"
+    linux_command_row git "🌿 git" git git
+    say ""
+
+    if ((MISSING_ROWS == 0)); then
+        say "✅ ${BOLD}Nothing above is missing: this Linux has what the kit needs.${RESET}"
+    else
+        if ((MISSING_ROWS == 1)); then
+            say "🩺 ${BOLD}1 row above is missing:${RESET} the → line under it says what to run."
+        else
+            say "🩺 ${BOLD}$MISSING_ROWS rows above are missing:${RESET} the → lines under each say what to run."
+        fi
+        say "This check ran none of them: each is yours to run."
+    fi
+    say "The installer installs nothing on Linux: go step by step with"
+    say "INSTALL.md, at:"
+    say "    $REPO_URL"
+    ((MISSING_ROWS == 0)) && return "$EXIT_OK"
+    return "$EXIT_MISSING"
 }
 
 # --- The checks: each is read-only, and none installs -----------------------
@@ -1314,7 +1501,11 @@ on_interrupt() {
 # --- --check: the doctor --------------------------------------------------------
 
 check_front() {
-    say "🩺 ${BOLD}Checking this Mac (read-only): nothing is installed${RESET}"
+    if [[ "$OS" == Linux ]]; then
+        say "🩺 ${BOLD}Checking this Linux (read-only): nothing is installed${RESET}"
+    else
+        say "🩺 ${BOLD}Checking this Mac (read-only): nothing is installed${RESET}"
+    fi
     say ""
 }
 
@@ -1351,9 +1542,14 @@ main() {
     parse_args "$@"
     setup_colors
     trap on_interrupt INT
+    OS=$(uname -s 2>/dev/null)
     if [[ "$CHECK" == yes ]]; then
         check_front
         refuse_early
+        if [[ "$OS" == Linux ]]; then
+            check_linux
+            exit $?
+        fi
         check_all
         check_end
         exit $?
