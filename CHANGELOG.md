@@ -9,6 +9,14 @@ stamps this file.
 
 ## [Unreleased]
 
+- `sessionkit doctor` and `install.sh --check` run on Linux. One read-only
+  row per thing the kit needs from the machine: the distribution and WSL,
+  `systemd --user`, uv and a Python for it, tmux, ffmpeg, notmuch
+  (optional), PortAudio, `pactl` and git. Under each missing one, the apt
+  line on Debian and Ubuntu, or the package's upstream name elsewhere:
+  printed, never run. The install itself still refuses on Linux, and now
+  names the check (INSTALL.md section 2).
+
 ## [0.4.0] - 2026-11-15
 
 - The kit puts `sessionvoice-web` on the PATH, beside sessionvoice's other

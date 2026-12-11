@@ -184,6 +184,42 @@ re-measured on 0.3.0). Setting them up is section 6, which a fresh Mac has walke
 whose Linux wheel brings no PortAudio; its macOS and Windows wheels do (read on
 PyPI).
 
+**On Linux, the one-line installer installs nothing.** It refuses, exit 3, and
+names the check instead. The check runs on Linux, read-only: `sessionkit doctor`,
+or before the kit is installed:
+
+```bash
+curl -fsSL https://sessionkit.ai/install.sh | bash -s -- --check
+```
+
+It prints one row for each thing the kit needs from the machine, found or missing:
+
+- the distribution, from `/etc/os-release`, and WSL when `/proc/version` names
+  Microsoft (`WSL2 (WSLg audio)` when `/mnt/wslg` is there);
+- `systemd --user`, which runs the kit's services: `/run/systemd/system` is there
+  and `systemctl --user show-environment` answers;
+- uv, and a Python 3.11 or newer that uv finds (`uv python find`, with no download);
+- tmux, ffmpeg, and notmuch, which is optional: sessionmail falls back without it,
+  so a missing notmuch does not fail the check;
+- PortAudio (`libportaudio.so` in `ldconfig -p`), `pactl` (the PulseAudio or
+  PipeWire client), and git.
+
+Under each missing row is the line that adds it. On Debian, Ubuntu and their
+derivatives it is an apt line; all of them at once:
+
+```bash
+sudo apt install tmux ffmpeg notmuch libportaudio2 pulseaudio-utils git
+```
+
+On any other distribution it names the package upstream (`portaudio`,
+PulseAudio's `pactl`), and the install command is your package manager's. The
+check prints these lines and runs none of them: no `sudo`, no `apt`. It does not
+check Claude Code, the plugins, `sessionkit setup` or the speech server on Linux:
+those go by hand, with the rest of this file. Exit 0: nothing above is missing.
+Exit 1: something is. **MEASURED** (one WSL2 machine, Ubuntu 22.04, with every
+need present): each row read found, exit 0. The missing rows and their lines
+ran only in the tests, on a stand-in Linux.
+
 - **Then open a new terminal**, so the commands are on your PATH. Or run:
 
   ```bash
@@ -620,6 +656,10 @@ claude plugin install "${r:?}@${r:?}"
   - Its first rows are the installer's own checks: it runs the `install.sh`
     the kit ships, with `--check`. The speech server row asks the server on
     port 8890 itself, as in [troubleshooting](docs/troubleshooting.md#ears-running-but-deaf).
+  - On Linux those first rows are the Linux check's, as section 2 gives
+    them ("On Linux, the one-line installer installs nothing"). The rows of
+    its own follow; the phone bot's reads not checked there, because
+    sessionphone asks launchd for it.
   - Then three rows of its own. The mail hooks (the step below) fail it
     while they are off. The phone bot (section 6) is optional, and the
     session key is information only: neither fails it.
