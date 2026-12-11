@@ -179,7 +179,7 @@ def setup(
     help="Leave the speech server and the ears out: their rows do not fail.",
 )
 def doctor(no_speech: bool) -> None:
-    """Check this Mac for what the kit needs, and install nothing.
+    """Check this Mac (or this Linux) for what the kit needs, and install nothing.
 
     One line per thing, found or missing, and under each missing one the
     command that adds it. The rows the installer checks come from the
@@ -205,9 +205,16 @@ def doctor(no_speech: bool) -> None:
 
     From a clone of the kit, the same: bash install.sh --check
 
+    On Linux it runs the installer's Linux check: the distribution, and
+    WSL; systemd --user; uv and a Python for it; tmux, ffmpeg, notmuch
+    (optional), PortAudio, pactl and git. Under each missing one, the apt
+    line on Debian and Ubuntu, or the package's upstream name elsewhere:
+    printed, never run. It does not check Claude Code, the plugins, setup
+    or the speech server there.
+
     Exit 0 nothing the kit needs is missing, 1 something is (each missing
-    row says what to run), 2 usage, 3 this Mac cannot be checked (not macOS,
-    or run as root).
+    row says what to run), 2 usage, 3 this machine cannot be checked
+    (neither macOS nor Linux, or run as root).
     """
     raise SystemExit(kit_doctor.run(no_speech=no_speech, echo=click.echo))
 

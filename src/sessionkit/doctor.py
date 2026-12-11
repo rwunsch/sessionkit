@@ -1,5 +1,13 @@
 """`sessionkit doctor`: what this Mac is missing for the kit. Read-only.
 
+On Linux the same command runs install.sh's Linux check instead: one row
+per thing the kit needs from the machine (the distribution and WSL,
+systemd --user, uv and a Python for it, tmux, ffmpeg, notmuch, PortAudio,
+pactl, git), each missing one with the apt line that adds it on Debian and
+Ubuntu, or the package's upstream name elsewhere. Printed, never run. The
+four rows below follow it; the phone bot's reads not checked there, since
+sessionphone asks launchd alone.
+
 One source of truth. Every row the installer has comes from the installer
 itself: the doctor runs the `install.sh` this package ships with `--check`,
 and passes its lines through as they are. That file is the repo's root
@@ -44,7 +52,8 @@ from sessionkit.setup import REPOSITORY
 EXIT_OK = 0
 EXIT_MISSING = 1
 # Any other exit of the script is passed through, and the doctor adds nothing:
-# usage (2), cannot check here (3: not macOS, or root), an interrupt (130).
+# usage (2), cannot check here (3: neither macOS nor Linux, or root), an
+# interrupt (130).
 EXIT_CANNOT = 3
 
 # The installer's own address, for a Mac without the kit (or with one too
@@ -170,6 +179,29 @@ def hooks_row(env: Mapping[str, str]) -> Row:
     return Row(f"{what}: {state}", under, missing=True)
 
 
+def system(env: Mapping[str, str]) -> str:
+    """This machine's kernel name, as install.sh reads it: `uname -s`, found
+    on ENV's PATH. "" when there is no uname or it fails."""
+    path = env.get("PATH")
+    uname = shutil.which("uname", path=path) if path else None
+    if uname is None:
+        return ""
+    try:
+        r = subprocess.run(
+            [uname, "-s"],
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=HELP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def phone_row(env: Mapping[str, str]) -> Row:
     """The phone bot: optional, so it never fails the run. sessionphone names
     the bot as its own install would, and asks launchd, read-only. Never
@@ -190,6 +222,10 @@ def _bot_row(env: Mapping[str, str]) -> Row:
     status = _load("sessionphone.service", "status")
     if names is None or status is None:
         return Row(f"{what}: not checked (sessionphone has no bot reader)", [ear])
+    # sessionphone's bot status asks launchd alone: on Linux there is none to
+    # ask, so the row says so rather than run a launchctl that is not there.
+    if system(env) == "Linux":
+        return Row(f"{what}: not checked on Linux (sessionphone asks launchd)", [ear])
     try:
         # verb=None: a refusal says "run it again", naming no phone verb.
         name, _came = names[0](env, verb=None, ask=False)

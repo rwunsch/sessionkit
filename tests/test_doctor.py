@@ -29,6 +29,7 @@ import sessionmail._settings  # noqa: F401
 import sessionphone.service
 import sessionphone.settings  # noqa: F401
 import sessiontools.start.identity  # noqa: F401
+from _fakelinux import FakeLinux
 from _fakemac import (
     INSTALL_VERB,
     PAGER_HELP_NEW,
@@ -78,6 +79,11 @@ class Doc:
 @pytest.fixture
 def mac(tmp_path: Path) -> FakeMac:
     return FakeMac(tmp_path)
+
+
+@pytest.fixture
+def linux(tmp_path: Path) -> FakeLinux:
+    return FakeLinux(tmp_path / "linux")
 
 
 def hooks(mac: FakeMac, text: str | None) -> None:
@@ -736,6 +742,55 @@ def test_neither_macos_nor_linux_passes_exit_3_through_and_adds_no_rows(mac, mon
     d = doctor(mac, monkeypatch)
     assert d.rc == 3, d.out
     assert "🩺 And what the installer does not check:" not in d.out
+
+
+# --- On Linux: the installer's Linux check, then the doctor's own rows ---------
+#
+# tests/_fakelinux.py's machine: no /usr/bin on PATH, and SESSIONKIT_SYSTEMCTL
+# naming a stub, so no run here reaches the real systemctl.
+
+
+def linux_all_here(linux: FakeLinux) -> FakeLinux:
+    linux.everything().with_tools("settled")
+    hooks(linux, '{"version": 1, "hooks": true, "sendmail": "drop"}')
+    return linux
+
+
+PHONE_ON_LINUX = "📞 Phone bot (optional, for calls): not checked on Linux (sessionphone asks launchd)"
+
+
+def test_linux_runs_the_linux_check_then_its_own_rows_and_exits_0(linux, monkeypatch):
+    linux_all_here(linux)
+    before = linux.tree()
+    d = doctor(linux, monkeypatch)
+    assert d.rc == 0, d.out
+    assert d.lines[0] == "🩺 Checking this Linux (read-only): nothing is installed"
+    assert d.row("🐧 Linux:") == "🐧 Linux: ubuntu 24.04"
+    assert d.row("🔧 systemd --user:") == "🔧 systemd --user: found"
+    assert "🩺 And what the installer does not check:" in d.out
+    assert d.row("📬 Mail hooks") == "📬 Mail hooks: on"
+    assert d.row("⚙️ Settings app (settled)").startswith("⚙️ Settings app (settled): ")
+    assert d.row("📞 Phone bot") == PHONE_ON_LINUX
+    assert d.row("🔑 Session key (info)")
+    assert "✅ sessionkit doctor: nothing the kit needs is missing." in d.out
+    # Read-only, and launchd is never asked on Linux.
+    assert linux.tree() == before
+    assert not [c for c in d.calls if c.split()[0] in ("launchctl", "sudo", "apt", "apt-get")], d.calls
+    assert [c for c in d.calls if c.startswith("systemctl")] == ["systemctl --user show-environment"]
+
+
+def test_linux_with_a_need_missing_exits_1(linux, monkeypatch):
+    linux_all_here(linux).without("tmux")
+    d = doctor(linux, monkeypatch)
+    assert d.rc == 1, d.out
+    assert d.under("🪟 tmux:") == [f"{REMEDY}sudo apt install tmux"]
+    assert "🩺 sessionkit doctor: the installer's rows above say what is missing." in d.out
+
+
+def test_the_doctors_system_is_uname_on_the_envs_path(linux, mac):
+    assert kit_doctor.system(linux.env()) == "Linux"
+    assert kit_doctor.system(mac.env()) == "Darwin"
+    assert kit_doctor.system({"PATH": str(linux.root / "nowhere")}) == ""
 
 
 def test_a_usage_exit_passes_through(tmp_path, monkeypatch):
