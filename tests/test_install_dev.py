@@ -399,6 +399,35 @@ def test_came_from_reads_index_editable_built_and_missing(tmp_path: Path) -> Non
     assert rows["sessiontools"] == ("-", "missing", "")
 
 
+
+# --- a file URL read as a path on this OS (V68: Windows compared /C:/... with C:\...) ---
+
+
+@pytest.mark.parametrize(
+    ("url", "windows", "want"),
+    [
+        ("file:///home/x/src/a%20b", False, "/home/x/src/a b"),
+        ("file:///C:/Users/x/src/a", True, "C:\\Users\\x\\src\\a"),
+        ("file:///c:/Users/x/a%20b", True, "c:\\Users\\x\\a b"),
+        ("file://localhost/C:/Users/x", True, "C:\\Users\\x"),
+        ("file://server/share/src/a", True, "\\\\server\\share\\src\\a"),
+    ],
+)
+def test_a_file_url_reads_as_a_local_path(url: str, windows: bool, want: str) -> None:
+    assert install_dev.local_path(url, windows=windows) == want
+
+
+def test_came_from_gives_the_local_path_not_the_url_path(tmp_path: Path) -> None:
+    site = tmp_path / "env" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    info = site / "sessionmail-0.3.4.dist-info"
+    info.mkdir()
+    url = (tmp_path / "a dir" / "sessionmail").as_uri()
+    (info / "direct_url.json").write_text(json.dumps({"url": url, "dir_info": {"editable": True}}))
+    rows = install_dev.came_from(tmp_path / "env")
+    assert rows["sessionmail"][2] == install_dev.local_path(url)
+
+
 # --- the Makefile -------------------------------------------------------------------
 
 MAKE = shutil.which("make")

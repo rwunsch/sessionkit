@@ -9,6 +9,10 @@ stamps this file.
 
 ## [Unreleased]
 
+- `make install-dev` on Windows no longer reports every package as coming
+  from the wrong place: it read uv's `file:///C:/...` record as `/C:/...`
+  and compared that with `C:\...`. The record is now read as a Windows path.
+
 - `sessionkit doctor` and `install.sh --check` run on Linux. One read-only
   row per thing the kit needs from the machine: the distribution and WSL,
   `systemd --user`, uv and a Python for it, tmux, ffmpeg, notmuch

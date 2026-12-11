@@ -206,6 +206,26 @@ def tool_env() -> Path:
     return Path(out) / TOOL
 
 
+def local_path(url: str, *, windows: bool = os.name == "nt") -> str:
+    """The local path a `file:` URL names, spelled as this OS spells it.
+
+    uv records `file:///C:/Users/...` on Windows; its URL path `/C:/Users/...`
+    is no Windows path, so comparing it with the checkout failed (V68). On
+    Windows the drive's leading slash goes and slashes become backslashes; a
+    host other than localhost becomes a UNC path. Elsewhere the URL path,
+    unquoted, is already the path. Does not resolve or check that it exists.
+    """
+    parsed = urlparse(url)
+    path = unquote(parsed.path)
+    if not windows:
+        return path
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        return "\\\\" + parsed.netloc + path.replace("/", "\\")
+    if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
+        path = path[1:]
+    return path.replace("/", "\\")
+
+
 def came_from(env: Path) -> dict[str, tuple[str, str, str]]:
     """package -> (version, how, where), read from the env's own dist-info.
 
@@ -234,7 +254,7 @@ def came_from(env: Path) -> dict[str, tuple[str, str, str]]:
         data = json.loads(direct.read_text(encoding="utf-8"))
         url = data.get("url", "")
         parsed = urlparse(url)
-        where = unquote(parsed.path) if parsed.scheme == "file" else url
+        where = local_path(url) if parsed.scheme == "file" else url
         if "dir_info" in data and parsed.scheme == "file":
             how = "editable" if data["dir_info"].get("editable") else "built"
         else:
