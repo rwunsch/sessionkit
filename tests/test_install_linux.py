@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 import pytest
-from _fakelinux import APT_LINE, FEDORA, FakeLinux
+from _fakelinux import APT_LINE, FEDORA, READ_ONLY_UTILS, FakeLinux
 from _fakemac import INSTALL_VERB, SOURCE
 from _printed import WIDTH, display_width
 
@@ -72,6 +72,12 @@ def test_the_copy_differs_only_in_linux_root(linux: FakeLinux):
     diff = [(a, b) for a, b in zip(ours, theirs) if a != b]
     assert len(ours) == len(theirs)
     assert diff == [(f"LINUX_ROOT={linux.sysroot}", "LINUX_ROOT=")]
+
+
+def test_the_harness_links_no_package_manager_service_manager_or_sudo(linux: FakeLinux):
+    linked = sorted(p.name for p in linux.utils.iterdir())
+    assert not {"apt", "apt-get", "dpkg", "sudo", "su", "systemctl", "tmux", "ffmpeg"} & set(linked)
+    assert not (set(linked) - set(READ_ONLY_UTILS)), linked
 
 
 def test_the_harness_never_reaches_the_real_systemctl(linux: FakeLinux):
@@ -815,13 +821,37 @@ def test_the_install_with_the_os_unknown_still_refuses(linux: FakeLinux):
         lambda m: m.os_release(FEDORA),
         lambda m: m.wsl(),
         lambda m: (m.everything(), m.flag("uid", "0"))[0],
+        lambda m: m.with_systemd().wsl(),
+        lambda m: m.with_systemd().wsl(wslg=False),
+        lambda m: m.with_systemd().os_release(FEDORA),
+        lambda m: m.system_tools(),
     ],
-    ids=["bare", "everything", "fedora", "wsl-bare", "root"],
+    ids=[
+        "bare",
+        "everything",
+        "fedora",
+        "wsl-bare",
+        "root",
+        "wsl-systemd",
+        "wsl-no-wslg",
+        "fedora-systemd",
+        "system-tools",
+    ],
 )
-def test_every_line_a_linux_check_prints_fits_in_76_columns(linux: FakeLinux, dress):
+def test_every_line_a_linux_run_prints_fits_in_76_columns(linux: FakeLinux, dress):
     dress(linux)
-    for args in (("--check",), ()):
+    for args in (("--check",), ("--dry-run",), ("--dry-run", "--no-speech"), ()):
         out = linux.run(*args).out
         wide = [ln for ln in out.splitlines() if display_width(ln) > WIDTH]
-        assert wide == [], wide
+        assert wide == [], (args, wide)
 
+
+def test_every_line_of_an_install_at_a_terminal_fits_in_76_columns(linux: FakeLinux):
+    bare(linux).wsl()
+    r = linux.run_tty(answers=("y", "y"))
+    assert r.rc == 0, r.out
+    wide = [ln for ln in r.out.splitlines() if display_width(ln) > WIDTH]
+    # What a child prints is the child's to keep in its width: the pager's
+    # path is the scratch folder's, and ears says why it skips the speech job.
+    wide = [ln for ln in wide if not ln.startswith(("pager settings hooks: ", "speech skipped on Linux"))]
+    assert wide == [], wide

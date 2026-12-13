@@ -1,11 +1,12 @@
 """`sessionkit doctor`: what this Mac is missing for the kit. Read-only.
 
-On Linux the same command runs install.sh's Linux check instead: one row
-per thing the kit needs from the machine (the distribution and WSL,
-systemd --user, uv and a Python for it, tmux, ffmpeg, notmuch, PortAudio,
-pactl, git), each missing one with the apt line that adds it on Debian and
-Ubuntu, or the package's upstream name elsewhere. Printed, never run. The
-four rows below follow it; the phone bot's reads not checked there, since
+On Linux the same command runs install.sh's Linux check: one row per thing
+the kit needs from the machine (the distribution and WSL, systemd --user, uv
+and a Python for it, tmux, ffmpeg, notmuch, PortAudio, pactl, git), each
+missing one with the apt line that adds it on Debian and Ubuntu, or the
+package's upstream name elsewhere. Printed, never run. Then the kit's own
+rows, the Mac's (Claude Code, the kit, setup, the plugins, the ears). The
+four rows below follow them; the phone bot's reads not checked there, since
 sessionphone asks launchd alone.
 
 One source of truth. Every row the installer has comes from the installer
