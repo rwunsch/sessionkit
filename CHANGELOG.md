@@ -9,6 +9,24 @@ stamps this file.
 
 ## [Unreleased]
 
+- `install.sh` installs on Linux, one step to one step with the Mac, and asks
+  before it installs anything. Where the Mac uses Homebrew, Debian, Ubuntu and
+  their derivatives use apt: the list prints the exact line,
+  `sudo apt install -y` and what is missing, and sudo runs only after its own
+  question at a terminal (default no), which `--yes` does not answer; with
+  `--yes` and no terminal it refuses before installing anything. uv, Claude
+  Code, the kit, the plugins, the ears' model, setup and the mail hooks are the
+  Mac's steps. The ears' services are systemd `--user` units for the mouth,
+  the keeper and the mail job. What Linux leaves out is printed with its
+  reason: the speech server (mlx-audio runs on Apple silicon only), the
+  services without systemd `--user`, and optional notmuch. WSL gets its notes
+  (INSTALL.md section 2). On another distribution the installer names the
+  packages by their upstream names and stops before sudo.
+- `install.sh --check` and `sessionkit doctor` on Linux read the kit's own rows
+  as well (Claude Code, the kit, setup, the plugins, the ears), so a Linux
+  check lists exactly what the installer would. The installer's help and its
+  refusal for another system name Linux: a Mac's output is otherwise unchanged.
+
 - `make install-dev` on Windows no longer reports every package as coming
   from the wrong place: it read uv's `file:///C:/...` record as `/C:/...`
   and compared that with `C:\...`. The record is now read as a Windows path.

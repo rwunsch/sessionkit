@@ -54,7 +54,7 @@ Every command answers `--help`. Commands, services and folders:
 ## Requirements
 
 - [x] macOS on Apple silicon (tested on an M5 MacBook Air, 16 GB, macOS 27)
-- [ ] Linux (preliminary testing; no install steps yet)
+- [ ] Linux (the installer runs on Debian and Ubuntu, WSL2 included; not yet walked on a fresh machine)
 - [ ] WSL
 - [ ] Windows
 

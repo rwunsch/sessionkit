@@ -179,14 +179,64 @@ the 280 MB. **MEASURED** (the 0.2.1 install, the files those 10 packages install
 re-measured on 0.3.0). Setting them up is section 6, which a fresh Mac has walked for a session started with
 `session start <name>`.
 
-**On Linux** (untested), the voice package needs the system PortAudio library
-(Debian and Ubuntu: `libportaudio2`). sessionvoice 0.3.0 depends on `sounddevice`,
-whose Linux wheel brings no PortAudio; its macOS and Windows wheels do (read on
-PyPI).
+**On Linux** (the installer is **NOT YET** run on a fresh machine; it ran only in
+the tests, on a stand-in Linux), the voice package needs the system PortAudio
+library (Debian and Ubuntu: `libportaudio2`). sessionvoice 0.3.0 depends on
+`sounddevice`, whose Linux wheel brings no PortAudio; its macOS and Windows
+wheels do (read on PyPI).
 
-**On Linux, the one-line installer installs nothing.** It refuses, exit 3, and
-names the check instead. The check runs on Linux, read-only: `sessionkit doctor`,
-or before the kit is installed:
+**On Linux, the one-line installer installs the same kit, one step to one step.**
+It checks the machine, lists what it will install in order, and asks before it
+installs anything, as on the Mac. Where the Mac uses Homebrew, Linux uses `apt`:
+
+```bash
+curl -fsSL https://sessionkit.ai/install.sh | bash
+```
+
+| step | on a Mac | on Linux |
+|---|---|---|
+| system packages | `brew install tmux ffmpeg notmuch` | on Debian, Ubuntu and their derivatives, `sudo apt install -y tmux ffmpeg libportaudio2 pulseaudio-utils git` (only what is missing); any other distribution: the installer names the packages and stops, see below |
+| Homebrew, its `PATH` line | installed | not used |
+| uv, Claude Code | their installers | the same installers |
+| the kit | `uv tool install --python 3.14 sessionkit` | the same command |
+| the plugins | `claude plugin marketplace add`, then `install` | the same |
+| the ears' model | `ears install` | the same |
+| the services | `ears services install --agent claude`: launchd jobs, speech server included | the same command: systemd `--user` units for the mouth, the keeper and the mail job. **No speech server**: mlx-audio runs on Apple silicon only |
+| `sessionkit setup`, the mail hooks | as written | the same |
+
+**sudo.** The list prints the exact line. sudo runs only after its own question,
+`Run it with sudo? [y/N]` (the default is no), at your terminal, and `--yes` does
+not answer it: with `--yes` and no terminal, the installer refuses before it
+installs anything and prints the line for you to run. The apt step comes first, so
+a no leaves nothing installed. Nothing else in the installer uses sudo, and it
+refuses to run as root. If an apt install fails (its lists may be empty), the
+installer says so and stops: run `sudo apt update`, then run it again; what was
+installed stays.
+
+**Another distribution** (any whose `/etc/os-release` is not Debian or Ubuntu or
+derived from them): when something is missing, the installer prints the upstream
+names (`tmux`, `ffmpeg`, `portaudio`, PulseAudio's `pactl`, `git`) and stops, exit
+3, with nothing installed and no sudo run. Install them with your package manager,
+then run the installer again.
+
+**Left out on Linux, each printed with its reason** (under the list, and again on the
+end screen where it matters): the speech server (mlx-audio runs on Apple silicon only:
+run a speech server yourself and point the ears and the mouth at it, section 5); the
+ears' services when `systemd --user` is not running (the line says how to boot with
+systemd, and on WSL names the `/etc/wsl.conf` line); `notmuch`, which is optional
+(sessionmail falls back without it), as one `sudo apt install notmuch` line.
+
+**On WSL** the installer prints its own notes: apt and sudo act on the WSL distribution,
+not on Windows; Claude Code and the kit are installed inside WSL; with WSLg the voice has
+one speaker and one microphone (Windows decides which real ones), and without it
+(`/mnt/wslg` missing) it has no audio device until WSL is updated (`wsl --update` in
+Windows). `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl --shutdown` in
+Windows, gives the services their manager.
+
+A run again installs nothing: `Nothing to install`, exit 0.
+
+The check is the same code, read-only: `sessionkit doctor`, or before the kit is
+installed:
 
 ```bash
 curl -fsSL https://sessionkit.ai/install.sh | bash -s -- --check
@@ -202,7 +252,11 @@ It prints one row for each thing the kit needs from the machine, found or missin
 - tmux, ffmpeg, and notmuch, which is optional: sessionmail falls back without it,
   so a missing notmuch does not fail the check;
 - PortAudio (`libportaudio.so` in `ldconfig -p`), `pactl` (the PulseAudio or
-  PipeWire client), and git.
+  PipeWire client), and git;
+- then the Mac's own rows for the kit: Claude Code, Session Kit, its setup, the
+  plugins, the ears' model and the ears' services (not checked without
+  `systemd --user`). The speech server's row reads `not checked`: there is none on
+  Linux.
 
 Under each missing row is the line that adds it. On Debian, Ubuntu and their
 derivatives it is an apt line; all of them at once:
@@ -213,12 +267,11 @@ sudo apt install tmux ffmpeg notmuch libportaudio2 pulseaudio-utils git
 
 On any other distribution it names the package upstream (`portaudio`,
 PulseAudio's `pactl`), and the install command is your package manager's. The
-check prints these lines and runs none of them: no `sudo`, no `apt`. It does not
-check Claude Code, the plugins, `sessionkit setup` or the speech server on Linux:
-those go by hand, with the rest of this file. Exit 0: nothing above is missing.
-Exit 1: something is. **MEASURED** (one WSL2 machine, Ubuntu 22.04, with every
-need present): each row read found, exit 0. The missing rows and their lines
-ran only in the tests, on a stand-in Linux.
+check prints these lines and runs none of them: no `sudo`, no `apt`. Exit 0:
+nothing above is missing. Exit 1: something is. **MEASURED** (one WSL2 machine,
+Ubuntu 22.04, with every system need present, before the kit's rows were added): each
+system row read found, exit 0. The missing rows, the install and its lines ran only in
+the tests, on a stand-in Linux.
 
 - **Then open a new terminal**, so the commands are on your PATH. Or run:
 
@@ -657,8 +710,8 @@ claude plugin install "${r:?}@${r:?}"
     the kit ships, with `--check`. The speech server row asks the server on
     port 8890 itself, as in [troubleshooting](docs/troubleshooting.md#ears-running-but-deaf).
   - On Linux those first rows are the Linux check's, as section 2 gives
-    them ("On Linux, the one-line installer installs nothing"). The rows of
-    its own follow; the phone bot's reads not checked there, because
+    them ("On Linux, the one-line installer installs the same kit"). The rows
+    of its own follow; the phone bot's reads not checked there, because
     sessionphone asks launchd for it.
   - Then three rows of its own. The mail hooks (the step below) fail it
     while they are off. The phone bot (section 6) is optional, and the
@@ -970,6 +1023,16 @@ what was measured.
 
 None of these ran end to end in the rehearsal. Each is **NOT YET** unless a line says
 otherwise.
+
+**On Linux**, the speech server of this section is not installed: mlx-audio runs on
+Apple silicon only. `ears services install` installs the other jobs as systemd
+`--user` units and says, in one line, why it skipped the speech job. The ears and the
+mouth speak to any OpenAI-compatible speech server, so point them at whisper.cpp and
+Kokoro servers you run, in `~/.sessionkit/voice/settings/ears.json` (`{"final": {"url":
+"http://127.0.0.1:2022/v1"}}`) and `mouth.json` (`{"tts": {"url":
+"http://127.0.0.1:8880/v1"}}`), then check them with `ears backends` and `mouth say
+"hello"`. sessionvoice's `docs/linux.md` has the whole list. **NOT YET** run by this
+guide: read in sessionvoice's docs, not measured here.
 
 Section 2 installs sessionvoice **0.3.0**. Steps 1 and 2 were read in sessionvoice's
 source and dry-run on sessionvoice 0.2.1 from PyPI, and are not yet re-measured on 0.3.0.
