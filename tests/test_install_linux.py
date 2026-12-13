@@ -10,11 +10,12 @@ disagree: the rows of a --check are the installer's plan, as on the Mac.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
-from _fakelinux import FEDORA, FakeLinux
-from _fakemac import SOURCE
+from _fakelinux import APT_LINE, FEDORA, FakeLinux
+from _fakemac import INSTALL_VERB, SOURCE
 from _printed import WIDTH, display_width
 
 HEADER = "🩺 Checking this Linux (read-only): nothing is installed"
@@ -388,20 +389,6 @@ def test_uv_with_no_python_names_uvs_own_install(linux: FakeLinux):
 # --- Refusals ------------------------------------------------------------------------
 
 
-def test_the_install_on_linux_refuses_and_points_at_the_check(linux: FakeLinux):
-    linux.everything()
-    for args in ((), ("--dry-run",), ("--yes",)):
-        r = linux.run(*args)
-        assert r.rc == 3, r.out
-        assert "🛑 Session Kit's installer is for macOS. On Linux it installs nothing." in r.out
-        assert "    curl -fsSL https://sessionkit.ai/install.sh | bash -s -- --check" in r.out
-        assert "sessionkit doctor" in r.out
-        assert "INSTALL.md" in r.out
-        assert "untested" not in r.out
-        # Refused before any check: only uname was asked.
-        assert {c.split()[0] for c in r.calls} <= {"uname"}, r.calls
-
-
 def test_the_check_as_root_on_linux_refuses(linux: FakeLinux):
     linux.everything()
     linux.flag("uid", "0")
@@ -417,6 +404,404 @@ def test_another_system_cannot_be_checked(linux: FakeLinux):
     assert r.rc == 3, r.out
     assert "🛑" in r.out
     assert "Linux" in r.out  # it says where the check runs
+
+
+# --- The install -----------------------------------------------------------------
+#
+# One to one with the Mac's: it checks, lists what it will install, in order,
+# asks, and installs. The system packages are apt's, and sudo's: asked, with
+# the exact line printed, and run only after a yes at a terminal.
+
+SUDO_CALLS = ("sudo", "apt", "apt-get")
+# What changes this Linux, as the calls log names it. The Mac's verbs, and apt.
+CHANGES = re.compile(INSTALL_VERB.pattern + r"|^(sudo|apt) ")
+
+
+def changes(calls: list[str]) -> list[str]:
+    return [c for c in calls if CHANGES.match(c)]
+
+
+def ran_sudo(calls: list[str]) -> bool:
+    return any(c.split()[0] in SUDO_CALLS for c in calls)
+
+
+# What a bare Ubuntu with systemd runs, in order, answered yes and yes.
+FULL_RUN = [
+    APT_LINE,
+    "apt install -y tmux ffmpeg libportaudio2 pulseaudio-utils git",
+    "installer uv",
+    "installer claude",
+    "uv tool install --python 3.14 sessionkit",
+    "claude plugin marketplace add sessionkit/sessionkit",
+    "claude plugin install sessionkit@sessionkit",
+    "ears install",
+    "ears services install --agent claude",
+    "sessionkit setup",
+    "pager settings hooks on",
+]
+
+
+def steps_run(calls: list[str]) -> list[str]:
+    """The calls that change this Linux, in order, the downloads left out and
+    an installer's PATH note cut: what FULL_RUN lists."""
+    out = []
+    for c in changes(calls):
+        if c.startswith("curl"):
+            continue
+        out.append(c.split(" PATH=")[0] if c.startswith("installer ") else c)
+    return out
+
+
+def bare(linux: FakeLinux) -> FakeLinux:
+    """A bare Ubuntu with systemd running: nothing the kit needs is on it."""
+    return linux.with_systemd()
+
+
+def test_a_dry_run_lists_the_plan_in_order_and_runs_nothing(linux: FakeLinux):
+    bare(linux)
+    before = linux.tree()
+    r = linux.run("--dry-run")
+    assert r.rc == 0, r.out
+    assert "🔍 Checking this Linux" in r.out
+    assert "Let's install Session Kit!" in r.out
+    assert "It checks this Linux, lists what it will" in r.out
+    assert "📋 It will install these 9, in this order:" in r.out
+    items = r.listed()
+    assert [i.split(" ")[0] for i in items] == ["🐧", "🐍", "🤖", "📦", "🧩", "🎤", "👂", "📝", "📬"]
+    assert items[0] == "🐧 the system packages, with apt and sudo:"
+    assert f"         {APT_LINE}" in r.out
+    assert "         🔐 asks for your password, and asks you again before it runs" in r.out
+    assert items[3] == "📦 Session Kit: uv tool install --python 3.14 sessionkit"
+    assert items[6].startswith("👂 the ears' services, as systemd --user units")
+    assert "🧪 Dry run: nothing was installed." in r.out
+    assert changes(r.calls) == [], r.calls
+    assert not ran_sudo(r.calls), r.calls
+    assert linux.tree() == before
+
+
+def test_the_plan_names_what_is_left_out_and_why(linux: FakeLinux):
+    bare(linux)
+    out = linux.run("--dry-run").out
+    assert "➖ Left out on this Linux, each with its reason:" in out
+    assert "the speech server: mlx-audio runs on Apple silicon only" in out
+    assert "INSTALL.md section 5" in out
+    assert "notmuch (optional): sessionmail falls back without it" in out
+    assert "sudo apt install notmuch" in out
+    # notmuch is not in the line sudo is asked to run.
+    assert "notmuch" not in APT_LINE
+
+
+def test_without_systemd_the_ears_services_are_left_out_with_their_reason(linux: FakeLinux):
+    r = linux.run("--dry-run")  # the default fake has no systemd running
+    assert r.rc == 0, r.out
+    assert "📋 It will install these 8, in this order:" in r.out
+    assert not any(i.startswith("👂") for i in r.listed())
+    assert "the ears' services: systemd --user is not running" in r.out
+    assert "docs say how to boot with systemd" in r.out
+
+
+def test_a_running_manager_that_does_not_answer_is_named_too(linux: FakeLinux):
+    bare(linux)
+    (linux.state / "user_bus").unlink()
+    r = linux.run("--dry-run")
+    assert "the ears' services: systemctl --user does not answer" in r.out
+    assert "open a login session of your own (not su or sudo)" in r.out
+
+
+def test_yes_with_no_terminal_refuses_before_installing_and_prints_the_line(linux: FakeLinux):
+    bare(linux)
+    before = linux.tree()
+    r = linux.run("--yes")
+    assert r.rc == 3, r.out
+    assert "🛑 sudo asks for your password at a terminal:" in r.out
+    assert f"    {APT_LINE}" in r.out
+    assert changes(r.calls) == [], r.calls
+    assert not ran_sudo(r.calls)
+    assert linux.tree() == before
+
+
+def test_no_terminal_and_no_yes_asks_nothing_and_installs_nothing(linux: FakeLinux):
+    bare(linux)
+    r = linux.run()
+    assert r.rc == 3, r.out
+    assert "🛑 No terminal to ask on, so nothing was installed." in r.out
+    assert changes(r.calls) == []
+
+
+def test_sudo_runs_only_after_a_yes_at_the_terminal_and_in_the_plans_order(linux: FakeLinux):
+    bare(linux)
+    r = linux.run_tty(answers=("y", "y"))
+    assert r.rc == 0, r.out
+    # Nothing ran at either question: the checks only.
+    assert changes(r.at_prompt or []) == [], r.at_prompt
+    assert steps_run(r.calls) == FULL_RUN, r.calls
+    assert "✅ Session Kit is installed." in r.out
+    # The order of the questions: the plan's, then sudo's.
+    assert r.out.index("❓ Install these 9? yes") < r.out.index("Run it with sudo? yes")
+
+
+def test_the_question_for_sudo_is_asked_even_with_yes_and_says_the_line(linux: FakeLinux):
+    bare(linux)
+    r = linux.run_tty("--yes", answers=("y",))
+    assert r.rc == 0, r.out
+    assert "❓ Install these 9? yes (--yes)" in r.out
+    assert f"   {APT_LINE}" in r.out
+    assert "Run it with sudo?" in r.out
+    assert APT_LINE in r.calls
+
+
+def test_no_to_sudo_installs_nothing_and_names_the_line(linux: FakeLinux):
+    bare(linux)
+    r = linux.run_tty(answers=("y", "n"))
+    assert r.rc == 4, r.out
+    assert "👋 Nothing was installed." in r.out
+    assert f"    {APT_LINE}" in r.out
+    assert changes(r.calls) == [], r.calls
+    assert not ran_sudo(r.calls)
+
+
+def test_a_bare_enter_at_the_sudo_question_is_no(linux: FakeLinux):
+    bare(linux)
+    r = linux.run_tty(answers=("y", ""))
+    assert r.rc == 4, r.out
+    assert not ran_sudo(r.calls)
+
+
+def test_no_to_the_first_question_asks_nothing_more(linux: FakeLinux):
+    bare(linux)
+    r = linux.run_tty(answers=("n",))
+    assert r.rc == 4, r.out
+    assert "Run it with sudo?" not in r.out
+    assert changes(r.calls) == []
+
+
+def test_a_rerun_after_the_install_installs_nothing_and_asks_nothing(linux: FakeLinux):
+    bare(linux)
+    first = linux.run_tty(answers=("y", "y"))
+    assert first.rc == 0, first.out
+    linux.local_bin_on_path = True
+    again = linux.run()
+    assert again.rc == 0, again.out
+    assert "Nothing to install" in again.out
+    assert changes(again.calls) == [], again.calls
+    assert not ran_sudo(again.calls)
+    check = linux.run("--check")
+    assert check.rc == 0, check.out
+
+
+def test_everything_here_installs_nothing(linux: FakeLinux):
+    linux.everything()
+    r = linux.run()
+    assert r.rc == 0, r.out
+    assert "✅ Nothing to install: Session Kit is all here." in r.out
+    assert changes(r.calls) == []
+
+
+def test_with_the_packages_here_no_sudo_is_listed_or_asked(linux: FakeLinux):
+    linux.system_tools()
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    assert "sudo" not in r.out
+    assert not ran_sudo(r.calls)
+    assert r.calls and "installer uv" not in " ".join(r.calls)  # uv is here already
+    assert "uv tool install --python 3.14 sessionkit" in r.calls
+
+
+def test_only_the_missing_packages_are_in_the_line(linux: FakeLinux):
+    linux.system_tools().without("tmux", "git")
+    r = linux.run("--dry-run")
+    assert "         sudo apt install -y tmux git" in r.out
+    assert "ffmpeg" not in " ".join(ln for ln in r.out.splitlines() if "apt install -y" in ln)
+
+
+def test_apt_failing_stops_there_names_the_next_try_and_installs_nothing_after(linux: FakeLinux):
+    bare(linux)
+    linux.flag("apt_fails")
+    r = linux.run_tty(answers=("y", "y"))
+    assert r.rc == 1, r.out
+    assert "🛑 the system packages failed (exit 100)." in r.out
+    assert "Nothing after it was installed." in r.out
+    assert "sudo apt update" in r.out
+    assert changes(r.calls) == FULL_RUN[:2]
+    assert "✅" not in r.out
+
+
+def test_a_wrong_password_is_apts_failure_too(linux: FakeLinux):
+    bare(linux)
+    linux.flag("sudo_fails")
+    r = linux.run_tty(answers=("y", "y"))
+    assert r.rc == 1, r.out
+    assert "🛑 the system packages failed (exit 1)." in r.out
+
+
+def test_no_sudo_on_the_path_refuses_and_prints_the_line_for_root(linux: FakeLinux):
+    bare(linux)
+    (linux.sys / "sudo").unlink()
+    r = linux.run_tty(answers=("y",))
+    assert r.rc == 3, r.out
+    assert "🛑 sudo is not on this Linux." in r.out
+    assert "apt install -y tmux ffmpeg libportaudio2 pulseaudio-utils git" in r.out
+    assert changes(r.calls) == []
+
+
+def test_a_kit_failure_names_the_step_and_stops(linux: FakeLinux):
+    linux.system_tools()
+    linux.flag("kit_fails")
+    r = linux.run("--yes")
+    assert r.rc == 1, r.out
+    assert "🛑 Session Kit failed (exit 1)." in r.out
+    assert "Nothing after it was installed." in r.out
+    assert "ears install" not in r.calls
+
+
+def test_uv_and_claude_are_the_macs_installers_and_the_kit_the_same_command(linux: FakeLinux):
+    linux.system_tools().without("uv")
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    downloads = [c.split(" PATH=")[0] for c in r.calls if c.startswith(("curl", "installer"))]
+    assert downloads == [
+        "curl -LsSf https://astral.sh/uv/install.sh",
+        "installer uv",
+        "curl -fsSL https://claude.ai/install.sh",
+        "installer claude",
+    ]
+    assert "uv tool install --python 3.14 sessionkit" in r.calls
+
+
+# --- A distribution that is not Debian or Ubuntu: names, and no sudo -----------------
+
+
+def test_another_distribution_names_the_upstream_packages_and_stops_before_sudo(linux: FakeLinux):
+    linux.os_release(FEDORA).with_systemd()
+    before = linux.tree()
+    for args in ((), ("--yes",)):
+        r = linux.run(*args)
+        assert r.rc == 3, r.out
+        assert "🛑 This Linux is not Debian or Ubuntu: the installer runs no apt here." in r.out
+        assert "tmux, ffmpeg, portaudio, pulseaudio's pactl and git" in r.out
+        assert "Nothing was installed." in r.out
+        assert "apt install" not in r.out
+        assert "sudo" not in r.out
+        assert changes(r.calls) == [], r.calls
+        assert not ran_sudo(r.calls)
+    assert linux.tree() == before
+
+
+def test_another_distribution_with_the_packages_here_installs_without_sudo(linux: FakeLinux):
+    linux.os_release(FEDORA).system_tools()
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    assert not ran_sudo(r.calls)
+    assert "uv tool install --python 3.14 sessionkit" in r.calls
+
+
+def test_another_distribution_dry_run_names_the_packages_and_exits_0(linux: FakeLinux):
+    linux.os_release(FEDORA).with_systemd()
+    r = linux.run("--dry-run")
+    assert r.rc == 0, r.out
+    assert "tmux, ffmpeg, portaudio, pulseaudio's pactl and git" in r.out
+    assert "🧪 Dry run: nothing was installed." in r.out
+
+
+def test_another_distribution_with_only_the_kit_done_still_stops_for_the_packages(linux: FakeLinux):
+    linux.everything().without("tmux")
+    linux.os_release(FEDORA)
+    r = linux.run()
+    assert r.rc == 3, r.out
+    assert "tmux" in r.out
+    assert "Nothing to install" not in r.out
+
+
+# --- WSL ---------------------------------------------------------------------------
+
+
+def test_wsl_with_wslg_notes_where_apt_runs_and_what_carries_the_audio(linux: FakeLinux):
+    bare(linux).wsl()
+    r = linux.run("--dry-run")
+    assert r.rc == 0, r.out
+    assert "🐧 Linux: ubuntu 24.04 on WSL2 (WSLg audio)" in r.out
+    assert "🪟 WSL notes:" in r.out
+    assert "apt and sudo act on this WSL distribution, not on Windows" in r.out
+    assert "WSLg's audio gives the voice one speaker and one microphone" in r.out
+    assert "Claude Code and the kit are installed inside WSL" in r.out
+
+
+def test_wsl_without_wslg_says_the_voice_has_no_audio_device(linux: FakeLinux):
+    bare(linux).wsl(wslg=False)
+    r = linux.run("--dry-run")
+    assert "no WSLg here (/mnt/wslg is missing): the voice has no audio device" in r.out
+    assert "wsl --update" in r.out
+
+
+def test_wsl_without_systemd_names_the_wsl_conf_line_for_the_services(linux: FakeLinux):
+    linux.wsl()
+    r = linux.run("--dry-run")
+    assert not any(i.startswith("👂") for i in r.listed())
+    assert "the ears' services: systemd --user is not running" in r.out
+    assert "in /etc/wsl.conf, under [boot]: systemd=true; then, in Windows:" in r.out
+    assert "wsl --shutdown" in r.out
+
+
+def test_off_wsl_there_are_no_wsl_notes(linux: FakeLinux):
+    r = bare(linux).run("--dry-run")
+    assert "WSL notes" not in r.out
+
+
+# --- --no-speech, the speech server, the end screen -----------------------------------
+
+
+def test_no_speech_leaves_the_ears_services_out_and_names_them_for_later(linux: FakeLinux):
+    bare(linux)
+    r = linux.run("--dry-run", "--no-speech")
+    assert "📋 It will install these 8, in this order:" in r.out
+    assert not any(i.startswith("👂") for i in r.listed())
+    assert "To run the ears' services later (the mouth, the keeper and the mail job):" in r.out
+    assert "    ears services install --agent claude" in r.out
+
+
+def test_the_ears_services_run_with_the_microphone_check_off(linux: FakeLinux):
+    linux.system_tools().with_local("sessionkit", "ears", "pager", "claude").flag("kit")
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    mic = [line for line in linux.mic_env.read_text(encoding="utf-8").splitlines() if "services install" in line]
+    assert mic == ["0\tears services install --agent claude"]
+
+
+def test_the_end_screen_says_no_speech_server_was_installed_and_where_to_go(linux: FakeLinux):
+    linux.system_tools()
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    assert "✅ Session Kit is installed." in r.out
+    assert "- There is no speech server on Linux (mlx-audio runs on Apple silicon" in r.out
+    assert "INSTALL.md section 5" in r.out
+    assert "session start" in r.out
+    assert "Port 8890" not in r.out
+
+
+def test_the_end_screen_names_the_services_left_when_systemd_is_not_running(linux: FakeLinux):
+    linux.system_tools()
+    (linux.sysroot / "run" / "systemd" / "system").rmdir()
+    r = linux.run("--yes")
+    assert r.rc == 0, r.out
+    assert "ears services install --agent claude" in r.out.split("✅ Session Kit is installed.")[1]
+    assert "services install" not in " ".join(r.calls)
+
+
+def test_the_install_as_root_refuses_and_says_sudo_is_asked_for_by_the_installer(linux: FakeLinux):
+    bare(linux)
+    linux.flag("uid", "0")
+    r = linux.run("--dry-run")
+    assert r.rc == 3, r.out
+    assert "🛑 Run this as yourself, without sudo." in r.out
+    assert "It asks for sudo itself, for apt alone." in r.out
+    assert "🔍" not in r.out
+
+
+def test_the_install_with_the_os_unknown_still_refuses(linux: FakeLinux):
+    linux.flag("os", "FreeBSD")
+    r = linux.run("--dry-run")
+    assert r.rc == 3, r.out
+    assert "🛑 Session Kit's installer is for macOS and Linux." in r.out
 
 
 # --- Every line fits ------------------------------------------------------------------

@@ -87,6 +87,7 @@ WORST: dict[object, str] = {
     ("confirm", "$q"): "Install these 11?",
     ("confirm", "$hint"): "[Y/n]",
     ("confirm", "$answer"): "yes",
+    ("install_apt", "$answer"): "yes",
     # The free disk is under DISK_NEED_GB when it is said.
     "$free_gb": "7",
     # A step's exit, and its time. Stated worst case: under 100 minutes.
@@ -113,6 +114,12 @@ WORST: dict[object, str] = {
     "${LINUX_VERSION:+ $LINUX_VERSION}": " 20241211",
     ("check_linux_system", "$where"): " on WSL2 (WSLg audio)",
     ("check_linux_system", "${pyv:+, $pyv}"): ", " + VERSION,
+    # The install on Linux. Stated worst case: every package the line can
+    # hold missing, and every upstream name the stop can list.
+    "${APT_MISSING[*]}": "tmux ffmpeg libportaudio2 pulseaudio-utils git",
+    '$(join_and "${UPSTREAM_MISSING[@]}")': (
+        "tmux, ffmpeg, portaudio, pulseaudio's pactl and git"
+    ),
     # The longest apt package and upstream name check_linux_system passes, and the
     # longest row words it gives linux_command_row.
     ("linux_remedy", "$1"): "pulseaudio-utils",

@@ -343,7 +343,7 @@ def test_homebrew_off_the_path_is_listed_written_once_and_not_again(mac: FakeMac
     [
         ("uid", "0", {}, "🛑 Run this as yourself, without sudo."),
         (None, "", {"SUDO_USER": "someone"}, "🛑 Run this as yourself, without sudo."),
-        ("os", "Linux", {}, "🛑 Session Kit's installer is for macOS."),
+        ("os", "FreeBSD", {}, "🛑 Session Kit's installer is for macOS and Linux."),
     ],
 )
 def test_refused_before_the_checks(mac: FakeMac, flag, content, env, line):
@@ -1497,8 +1497,8 @@ def test_check_with_yes_is_usage(mac: FakeMac, args):
     ("flag", "content", "line"),
     [
         ("uid", "0", "🛑 Run this as yourself, without sudo."),
-        # Linux is checked (tests/test_install_linux.py); another system is not.
-        ("os", "FreeBSD", "🛑 Session Kit's installer is for macOS, and its check for macOS and"),
+        # Linux is checked and installed (tests/test_install_linux.py); another system is not.
+        ("os", "FreeBSD", "🛑 Session Kit's installer is for macOS and Linux."),
     ],
 )
 def test_check_cannot_check_here_exits_3(mac: FakeMac, flag, content, line):
@@ -1733,7 +1733,7 @@ RUNS = {
         lambda m: _all_here_but(m, "speech", "speech_serving"),
         lambda m: m.run("--check"),
     ),
-    "not macOS": (lambda m: (m.flag("os", "Linux"), m)[1], lambda m: m.run()),
+    "not macOS or Linux": (lambda m: (m.flag("os", "FreeBSD"), m)[1], lambda m: m.run()),
     "as root": (lambda m: (m.flag("uid", "0"), m)[1], lambda m: m.run()),
     # The Linux check's own runs are tests/test_install_linux.py's.
     "check, not macOS or Linux": (
@@ -1799,20 +1799,50 @@ def test_the_last_line_calls_main():
     assert SOURCE.rstrip("\n").splitlines()[-1] == 'main "$@"'
 
 
-def test_sudo_is_only_ever_words_never_run():
+# The one line that runs sudo, in install_apt (Linux): after the question for
+# sudo, which --yes does not answer, and never on the Mac.
+SUDO_RUN = 'sudo apt install -y "${APT_MISSING[@]}" </dev/tty'
+
+
+def test_sudo_is_words_except_the_one_line_install_apt_runs():
+    ran = []
+    # The usage text is a heredoc: words, by its nature.
+    usage = SOURCE.split("usage() {", 1)[1].split("\nEOF\n", 1)[0]
     for n, line in enumerate(SOURCE.splitlines(), 1):
-        if "sudo" not in line:
+        if "sudo" not in line or line in usage.splitlines():
             continue
         code = line.strip()
-        assert code.startswith(("#", "say ", 'say "')) or "SUDO_USER" in code, (n, line)
+        if code == SUDO_RUN:
+            ran.append(n)
+            continue
+        before = code.split("sudo", 1)[0]
+        assert (
+            code.startswith("#")
+            or 'say "' in before  # words said, however the line begins
+            or "printf" in before
+            or "SUDO_USER" in code
+            or "command -v sudo" in code
+            or 'password="your password only for sudo"' in code
+        ), (n, line)
+    assert len(ran) == 1
+    # It is in install_apt, after the question, and nowhere else.
+    fn = SOURCE.split("install_apt() {", 1)[1].split("\n}\n", 1)[0]
+    assert fn.index("Run it with sudo? [y/N]") < fn.index(SUDO_RUN)
+    assert 'if [[ "$answer" == no ]]' in fn.split(SUDO_RUN)[0]
 
 
-def test_every_child_but_homebrew_reads_dev_null_not_the_script():
+def test_every_child_but_homebrew_and_sudo_reads_dev_null_not_the_script():
     body = SOURCE.split("# --- The steps, in their order", 1)[1].split(
         "step_label()", 1
     )[0]
-    assert body.count("</dev/tty") == 1
-    assert '/bin/bash -c "$script" </dev/tty' in body
+    # Homebrew's installer, sudo's password and the sudo question: the three
+    # that read the terminal. Every other child gets /dev/null.
+    tty = [x.strip() for x in body.splitlines() if "</dev/tty" in x]
+    assert tty == [
+        "/bin/bash -c \"$script\" </dev/tty || return $?",
+        "if ! IFS= read -r answer </dev/tty; then",
+        SUDO_RUN,
+    ]
     for verb in (
         "brew install",
         "uv tool install",

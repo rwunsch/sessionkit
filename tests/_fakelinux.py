@@ -162,7 +162,7 @@ TOOL_STUBS = {
   "tool list") if [ -f "$S/kit" ]; then echo "sessionkit v0.3.1"; echo "- sessionkit"; else echo "No tools installed"; fi ;;
   "tool install")
     [ -f "$S/kit_fails" ] && { echo "error: your requirements are unsatisfiable" >&2; exit 1; }
-    touch "$S/kit"; mkdir -p "$HOME/.local/bin"
+    touch "$S/kit" "$S/python"; mkdir -p "$HOME/.local/bin"
     cp "$STUB_TOOLS/sessionkit" "$STUB_TOOLS/ears" "$STUB_TOOLS/pager" "$STUB_TOOLS/settled" "$HOME/.local/bin/" ;;
 esac
 """,

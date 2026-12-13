@@ -4,15 +4,19 @@
 #   curl -fsSL https://sessionkit.ai/install.sh | bash
 #   bash install.sh [--yes] [--dry-run] [--no-speech] [--check] [--help]
 #
-# It checks this Mac, lists what it will install, in order, and asks before it
-# installs anything. With --check it is the kit's doctor: it runs the same
-# checks, prints the command that adds each missing thing, installs nothing
-# and asks nothing. On Linux it installs nothing, but --check runs there
-# too, and names what the kit needs from that machine (check_linux). The
-# question reads /dev/tty, never stdin: under
+# It checks this Mac or this Linux, lists what it will install, in order, and
+# asks before it installs anything. With --check it is the kit's doctor: it runs
+# the same checks, prints the command that adds each missing thing, installs
+# nothing and asks nothing. The question reads /dev/tty, never stdin: under
 # `curl | bash`, stdin is the rest of this script. With no terminal it refuses
-# unless --yes is given. It never runs sudo: Homebrew's own installer is the one
-# step that asks for a password, and it runs first, after the yes.
+# unless --yes is given.
+#
+# On a Mac it never runs sudo: Homebrew's own installer is the one step that
+# asks for a password, and it runs first, after the yes. On Linux the one step
+# that asks for a password is apt, and it runs first too: the line is printed,
+# then sudo runs only after its own question, at the terminal, which --yes
+# does not answer (install_apt). On a distribution that is not Debian or
+# Ubuntu it names the packages by their upstream names and stops before sudo.
 #
 # Written for the bash a fresh Mac has (3.2): no associative arrays.
 # The whole script is functions, and its last line calls main, so a download
@@ -149,8 +153,8 @@ duration() {
 
 usage() {
     cat <<EOF
-Session Kit's installer: it checks this Mac, lists what it will install, and
-asks before it installs anything.
+Session Kit's installer: it checks this Mac or this Linux, lists what it
+will install, and asks before it installs anything.
 
 Usage:
     curl -fsSL $SCRIPT_URL | bash
@@ -158,18 +162,18 @@ Usage:
     bash install.sh [OPTIONS]
 
 Options:
-    -y, --yes      install without the question (the list is still printed)
+    -y, --yes      install without the question (the list is still printed);
+                   on Linux, sudo's own question is still asked
     --dry-run      print the checks and the list, install nothing
     --no-speech    leave the speech server and the ears out of the list
-    --check        check this Mac: what is missing, and the command that
-                   adds each one. It installs nothing and asks nothing:
+    --check        check this Mac or this Linux: what is missing, and the
+                   command that adds each one. It installs nothing and asks
+                   nothing:
         curl -fsSL $SCRIPT_URL | bash -s -- --check
-                   On Linux it checks what the kit needs from the machine;
-                   the install itself refuses there.
     -h, --help     this help
 
 Exits: 0 installed, nothing to do, or a dry run; 1 a step failed; 2 usage;
-3 refused before installing (on Linux, always); 4 you said no.
+3 refused before installing; 4 you said no.
 With --check: 0 nothing is missing; 1 something is missing; 2 usage;
 3 this machine cannot be checked (not macOS or Linux, or run as root).
 
@@ -259,21 +263,11 @@ uv_rc_files() {
 
 # --- Refusals before the checks ----------------------------------------------
 
-# OS is uname's answer, read once by main. On Linux the install refuses and
-# --check goes on, to check_linux.
+# OS is uname's answer, read once by main.
 refuse_early() {
-    if [[ "$OS" == Linux && "$CHECK" != yes ]]; then
-        say "🛑 Session Kit's installer is for macOS. On Linux it installs nothing."
-        say "Check this Linux instead, read-only: what is missing, and its fix:"
-        say "    curl -fsSL $SCRIPT_URL | bash -s -- --check"
-        say "or, with the kit installed: sessionkit doctor. Then go step by step"
-        say "with INSTALL.md, at:"
-        say "    $REPO_URL"
-        exit "$EXIT_REFUSED"
-    fi
     if [[ "$OS" != Darwin && "$OS" != Linux ]]; then
-        say "🛑 Session Kit's installer is for macOS, and its check for macOS and"
-        say "Linux. Go step by step with INSTALL.md, at:"
+        say "🛑 Session Kit's installer is for macOS and Linux. Go step by step"
+        say "with INSTALL.md, at:"
         say "    $REPO_URL"
         exit "$EXIT_REFUSED"
     fi
@@ -282,20 +276,22 @@ refuse_early() {
         if [[ "$OS" == Darwin ]]; then
             say "Homebrew asks for your password itself."
         else
-            say "The check reads your own tools and your own user services."
+            say "It asks for sudo itself, for apt alone."
         fi
         exit "$EXIT_REFUSED"
     fi
 }
 
-# --- --check on Linux: what the kit needs from the machine, read-only ---------
+# --- The checks on Linux: what the kit needs from the machine, read-only ------
 #
 # One row per need, found or missing, and under each missing one the line
 # that adds it: on Debian, Ubuntu and their derivatives, an apt line; on any
 # other distribution, the package's upstream name, for its own package
-# manager. It prints those lines and runs none of them: no sudo, no apt.
-# It does not check the kit itself (Claude Code, the plugins, setup, the
-# speech server): on Linux they go by hand, with INSTALL.md.
+# manager. The checks print those lines and run none of them. The install
+# runs apt, with sudo, only after a yes at a terminal (install_apt); on any
+# other distribution it names the packages and stops before sudo.
+# The kit's own rows (Claude Code, the plugins, setup, the ears) follow, the
+# same as the Mac's: check_kit_rows.
 
 # ID, VERSION_ID and whether apt is the package manager, from os-release.
 linux_os_release() {
@@ -1036,6 +1032,11 @@ list_step() {
                 SHELL_EDITS=yes
             fi
             ;;
+        apt)
+            say "🐧 the system packages, with apt and sudo:"
+            say "${INDENT}sudo apt install -y ${APT_MISSING[*]}"
+            say "${INDENT}🔐 asks for your password, and asks you again before it runs"
+            ;;
         claude) say "🤖 Claude Code, with claude.ai's installer" ;;
         brewset) say "🍻 $(join_and "${MISSING_SET[@]}"): brew install ${MISSING_SET[*]}" ;;
         kit) say "📦 Session Kit: uv tool install --python $KIT_PYTHON sessionkit" ;;
@@ -1049,6 +1050,11 @@ list_step() {
                 say "${INDENT}port $SPEECH_PORT is held by $PORT_HOLDER:"
                 say "${INDENT}used if it is mlx-audio, else this step stops"
             fi
+            ;;
+        services)
+            say "👂 the ears' services, as systemd --user units: ears services"
+            say "${INDENT}install, for the mouth, the keeper and the mail job"
+            say "${INDENT}to skip it: --no-speech"
             ;;
         setup) say "📝 sessionkit setup: your mail box, and you as operator" ;;
         hooks)
@@ -1131,10 +1137,62 @@ print_list() {
     done
     local edits password
     if [[ "$SHELL_EDITS" == yes ]]; then edits="No other shell file changes"; else edits="No shell file changes"; fi
+    if [[ "$OS" == Linux ]]; then
+        if has_step apt; then password="your password only for sudo"; else password="no password"; fi
+        say "   Disk: not measured on Linux."
+        say "   $edits, and $password."
+        print_left_out
+        say ""
+        return 0
+    fi
     if has_step homebrew; then password="no other password"; else password="no password"; fi
     say "   Disk: about $DISK_NEED_GB GB, measured for the whole list on a fresh Mac."
     say "   $edits, and $password."
     say ""
+}
+
+# Linux: what the list leaves out, each with its reason. Nothing is dropped
+# without a line here. The WSL notes follow, on WSL.
+print_left_out() {
+    say ""
+    say "➖ Left out on this Linux, each with its reason:"
+    say "   - the speech server: mlx-audio runs on Apple silicon only. Run a"
+    say "     speech server yourself; INSTALL.md section 5 says how."
+    if [[ "$SYSTEMD_OK" != yes ]]; then
+        if [[ "$SYSTEMD_WHY" == no-answer ]]; then
+            say "   - the ears' services: systemctl --user does not answer. Open a"
+            say "     login session of your own (not su or sudo), then run this again."
+        elif [[ "$WSL" == yes ]]; then
+            say "   - the ears' services: systemd --user is not running. In"
+            say "     /etc/wsl.conf, under [boot]: systemd=true; then, in Windows:"
+            say "     wsl --shutdown. Then run this again."
+        else
+            say "   - the ears' services: systemd --user is not running. Your"
+            say "     distribution's docs say how to boot with systemd; then run this again."
+        fi
+    fi
+    if [[ "$NOTMUCH_MISSING" == yes ]]; then
+        say "   - notmuch (optional): sessionmail falls back without it. To add it:"
+        if [[ "$LINUX_APT" == yes ]]; then
+            say "     sudo apt install notmuch"
+        else
+            say "     notmuch, from your distribution's packages"
+        fi
+    fi
+    if [[ "$WSL" == yes ]]; then
+        say ""
+        say "🪟 WSL notes:"
+        say "   - apt and sudo act on this WSL distribution, not on Windows."
+        say "   - Claude Code and the kit are installed inside WSL, apart from"
+        say "     any Windows install."
+        if [[ "$WSLG" == yes ]]; then
+            say "   - WSLg's audio gives the voice one speaker and one microphone;"
+            say "     Windows decides which real ones they are."
+        else
+            say "   - no WSLg here (/mnt/wslg is missing): the voice has no audio device"
+            say "     until WSL is updated. In Windows: wsl --update"
+        fi
+    fi
 }
 
 # Said after the list when --no-speech leaves the speech server out.
@@ -1186,6 +1244,10 @@ warn_disk() {
 # --- Refusals after the checks, before the question --------------------------
 
 refuse_late() {
+    if [[ "$OS" == Linux ]]; then
+        refuse_late_linux
+        return $?
+    fi
     if has_step homebrew && [[ "$ADMIN" != yes ]]; then
         say "🛑 Homebrew's installer needs an administrator account:"
         say "ask one to install Homebrew, then run this again."
@@ -1197,6 +1259,39 @@ refuse_late() {
         return "$EXIT_REFUSED"
     fi
     return 0
+}
+
+# Linux: sudo is the one step that needs a password, at a terminal. No sudo
+# on the machine, or --yes with no terminal to ask on, and nothing is installed.
+refuse_late_linux() {
+    has_step apt || return 0
+    if ! command -v sudo >/dev/null 2>&1; then
+        say "🛑 sudo is not on this Linux. As an administrator, run:"
+        say "    apt install -y ${APT_MISSING[*]}"
+        say "then run this again."
+        return "$EXIT_REFUSED"
+    fi
+    if [[ "$YES" == yes ]] && ! tty_available; then
+        say "🛑 sudo asks for your password at a terminal: run this in a"
+        say "terminal, or run this line first, then run this again:"
+        say "    sudo apt install -y ${APT_MISSING[*]}"
+        return "$EXIT_REFUSED"
+    fi
+    return 0
+}
+
+# Linux, another distribution than Debian or Ubuntu: the packages missing, by
+# their upstream names. The installer runs no package manager but apt, so it
+# stops before sudo, with nothing installed.
+linux_needs_packages() {
+    [[ "$OS" == Linux && "$LINUX_APT" != yes ]] && ((${#UPSTREAM_MISSING[@]}))
+}
+
+linux_name_packages() {
+    say "🛑 This Linux is not Debian or Ubuntu: the installer runs no apt here."
+    say "Install these with yours, then run this again:"
+    say "    $(join_and "${UPSTREAM_MISSING[@]}")"
+    say "(upstream names: yours may differ.) Nothing was installed."
 }
 
 # --- The question -------------------------------------------------------------
@@ -1280,6 +1375,44 @@ install_uv() {
     curl -LsSf "$UV_INSTALLER_URL" </dev/null | sh || return $?
     on_path "$HOME/.local/bin" || export PATH="$HOME/.local/bin:$PATH"
 }
+
+# The one question that --yes does not answer: sudo runs only after a yes, at
+# the terminal, and the default is no. The line asked about is the line run.
+install_apt() {
+    local answer
+    say "   sudo apt install -y ${APT_MISSING[*]}"
+    while true; do
+        printf '❓ Run it with sudo? [y/N] '
+        if ! IFS= read -r answer </dev/tty; then
+            say ""
+            say "🛑 No answer, so nothing was installed."
+            exit "$EXIT_REFUSED"
+        fi
+        answer=$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+        [[ -z "$answer" ]] && answer=no
+        case "$answer" in
+            y | yes) answer=yes ;;
+            n | no) answer=no ;;
+            *)
+                say "   Type y for yes or n for no."
+                continue
+                ;;
+        esac
+        if [[ -t 1 ]]; then
+            printf '\033[1A\r\033[2K❓ Run it with sudo? %s\n' "$answer"
+        fi
+        break
+    done
+    if [[ "$answer" == no ]]; then
+        say "👋 Nothing was installed. To do this step yourself, run:"
+        say "    sudo apt install -y ${APT_MISSING[*]}"
+        say "then run this again."
+        exit "$EXIT_DECLINED"
+    fi
+    sudo apt install -y "${APT_MISSING[@]}" </dev/tty
+}
+
+install_services() { install_speech; }
 
 install_claude() {
     curl -fsSL "$CLAUDE_INSTALLER_URL" </dev/null | bash
@@ -1369,10 +1502,12 @@ step_label() {
         uv) say "🐍|uv|installing|1. Prerequisites" ;;
         claude) say "🤖|Claude Code|installing|1. Prerequisites" ;;
         brewset) say "🍻|$(join_and "${MISSING_SET[@]}")|installing|1. Prerequisites" ;;
+        apt) say "🐧|the system packages|installing (sudo asks for your password)|1. Prerequisites" ;;
         kit) say "📦|Session Kit|installing|2. Install the kit" ;;
         plugins) say "🧩|the plugins|installing|3. Install the plugins" ;;
         ears) say "🎤|ears install|fetching the model|2. Install the kit" ;;
         speech) say "👂|the speech server and the ears|installing|5. Hearing and speaking" ;;
+        services) say "👂|the ears' services|installing|5. Hearing and speaking" ;;
         setup) say "📝|sessionkit setup|running|2. Install the kit" ;;
         hooks) say "📬|the mail hooks|turning on|4. First checks" ;;
     esac
@@ -1411,6 +1546,7 @@ run_step() {
         say ""
         say "🛑 ${RED}$name failed (exit $rc).${RESET}"
         say "Nothing after it was installed."
+        [[ "$step" == apt ]] && say "If apt cannot find a package, its lists may be empty: sudo apt update."
         say "What was installed stays: run this again and it picks up from here."
         say "To do this step by hand, see INSTALL.md section $section, at:"
         say "    $REPO_URL"
@@ -1434,6 +1570,12 @@ install_all() {
     # A tool found under ~/.local/bin but off the PATH: uv's installer will not
     # run, so the folder joins this run's PATH now.
     if ! has_step uv && ! on_path "$HOME/.local/bin" && [[ -d "$HOME/.local/bin" ]]; then
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
+    # Linux: Claude Code's installer and the kit's tool folder are both
+    # ~/.local/bin, which a login shell puts on the PATH but this run may not
+    # have yet. The folder joins this run's PATH before its first step.
+    if [[ "$OS" == Linux ]] && ! on_path "$HOME/.local/bin"; then
         export PATH="$HOME/.local/bin:$PATH"
     fi
     # Homebrew on disk but off the PATH: this run needs it either way.
@@ -1465,7 +1607,9 @@ end_screen() {
     say "  plugins load at start."
     say "- Then start your first session:"
     say "    $LAUNCH_CMD"
-    if [[ "$SPEECH" == no && "$SPEECH_HERE" == no ]]; then
+    if [[ "$OS" == Linux ]]; then
+        end_screen_linux
+    elif [[ "$SPEECH" == no && "$SPEECH_HERE" == no ]]; then
         say "- To hear you and take phone calls, install the speech server and"
         say "  the ears (about 4.1 GB):"
         say "    ears ${SPEECH_ARGV[*]}"
@@ -1481,6 +1625,22 @@ end_screen() {
         say "  Check what serves it:"
         say "    ears services status"
     fi
+}
+
+# Linux: what the install left out that the person can still do. The speech
+# server is not on this list of things to run: it has no Linux build.
+end_screen_linux() {
+    if [[ "$SYSTEMD_OK" != yes && "$SPEECH" == yes ]]; then
+        say "- The ears' services were not installed: systemd --user is not running."
+        say "  Once it is, run:"
+        say "    ears ${SPEECH_ARGV[*]}"
+    elif [[ "$SPEECH" == no && "$SPEECH_HERE" == no ]]; then
+        print_speech_later
+    fi
+    say "- There is no speech server on Linux (mlx-audio runs on Apple silicon"
+    say "  only): point the ears and the mouth at servers you run."
+    say "  INSTALL.md section 5, at:"
+    say "    $REPO_URL"
 }
 
 # The mail steps setup left, one each: what the person does, never setup's
@@ -1550,8 +1710,14 @@ print_hooks_by_hand() {
 front() {
     say "✨ ${BOLD}Let's install Session Kit!${RESET} ✨"
     say ""
-    say "This is the fast track. It checks this Mac, lists what it will install, and"
-    say "asks you before it installs anything. To run it without the question:"
+    if [[ "$OS" == Linux ]]; then
+        say "This is the fast track. It checks this Linux, lists what it will"
+        say "install, and asks you before it installs anything. To run it without"
+        say "the question:"
+    else
+        say "This is the fast track. It checks this Mac, lists what it will install, and"
+        say "asks you before it installs anything. To run it without the question:"
+    fi
     say "    curl -fsSL $SCRIPT_URL | bash -s -- --yes"
     say "To do it step by step instead, by hand: INSTALL.md, at"
     say "    $REPO_URL"
@@ -1635,6 +1801,11 @@ main() {
     check_all
     plan
     if ((${#STEPS[@]} == 0)); then
+        if linux_needs_packages; then
+            linux_name_packages
+            [[ "$DRY_RUN" == yes ]] && { say "🧪 Dry run: nothing was installed."; exit "$EXIT_OK"; }
+            exit "$EXIT_REFUSED"
+        fi
         nothing_to_do
         exit "$EXIT_OK"
     fi
@@ -1644,10 +1815,15 @@ main() {
     local rc
     if [[ "$DRY_RUN" == yes ]]; then
         refuse_late
+        linux_needs_packages && linux_name_packages
         say "🧪 Dry run: nothing was installed."
         exit "$EXIT_OK"
     fi
     refuse_late || exit $?
+    if linux_needs_packages; then
+        linux_name_packages
+        exit "$EXIT_REFUSED"
+    fi
     confirm
     rc=$?
     ((rc == 0)) || exit "$rc"
