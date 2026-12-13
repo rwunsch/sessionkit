@@ -1409,6 +1409,7 @@ install_apt() {
         say "then run this again."
         exit "$EXIT_DECLINED"
     fi
+    # shellcheck disable=SC2024 # apt reads its own stdin: the terminal, as sudo does
     sudo apt install -y "${APT_MISSING[@]}" </dev/tty
 }
 
@@ -1807,6 +1808,8 @@ main() {
             exit "$EXIT_REFUSED"
         fi
         nothing_to_do
+        # Linux: with no systemd --user the services are left out, and that is said.
+        [[ "$OS" == Linux && "$SYSTEMD_OK" != yes ]] && print_left_out
         exit "$EXIT_OK"
     fi
     print_list

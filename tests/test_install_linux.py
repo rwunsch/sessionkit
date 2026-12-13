@@ -603,6 +603,16 @@ def test_everything_here_installs_nothing(linux: FakeLinux):
     assert changes(r.calls) == []
 
 
+def test_nothing_to_install_without_systemd_still_says_what_is_left_out(linux: FakeLinux):
+    linux.everything()
+    (linux.sysroot / "run" / "systemd" / "system").rmdir()
+    r = linux.run()
+    assert r.rc == 0, r.out
+    assert "✅ Nothing to install: Session Kit is all here." in r.out
+    assert "the ears' services: systemd --user is not running" in r.out
+    assert changes(r.calls) == []
+
+
 def test_with_the_packages_here_no_sudo_is_listed_or_asked(linux: FakeLinux):
     linux.system_tools()
     r = linux.run("--yes")
