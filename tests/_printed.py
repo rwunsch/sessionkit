@@ -111,9 +111,9 @@ WORST: dict[object, str] = {
     # as long as openSUSE Tumbleweed's, on WSL2 with WSLg.
     "${LINUX_ID:-unknown}": "opensuse-tumbleweed",
     "${LINUX_VERSION:+ $LINUX_VERSION}": " 20241211",
-    ("check_linux", "$where"): " on WSL2 (WSLg audio)",
-    ("check_linux", "${pyv:+, $pyv}"): ", " + VERSION,
-    # The longest apt package and upstream name check_linux passes, and the
+    ("check_linux_system", "$where"): " on WSL2 (WSLg audio)",
+    ("check_linux_system", "${pyv:+, $pyv}"): ", " + VERSION,
+    # The longest apt package and upstream name check_linux_system passes, and the
     # longest row words it gives linux_command_row.
     ("linux_remedy", "$1"): "pulseaudio-utils",
     ("linux_remedy", "$2"): "pulseaudio's pactl",

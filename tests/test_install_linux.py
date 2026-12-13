@@ -1,8 +1,11 @@
-"""install.sh on Linux: --check runs, read-only; the install itself refuses.
+"""install.sh on Linux: --check, read-only, and the install, one to one with the Mac's.
 
 The fake Linux (a scratch system root, stub tools, calls.log, and a PATH
 with no /usr/bin) lives in tests/_fakelinux.py; read its docstring first.
 No test here reaches the real systemctl, apt or sudo.
+
+The Linux --check and the install read the same rows, so they cannot
+disagree: the rows of a --check are the installer's plan, as on the Mac.
 """
 
 from __future__ import annotations
@@ -28,6 +31,13 @@ PORTAUDIO_ROW = "🔊 PortAudio (for the voice):"
 SYSTEMD_ROW = "🔧 systemd --user:"
 UV_ROW = "🐍 uv:"
 PYTHON_ROW = "🐍 Python 3.11+ for uv:"
+CLAUDE_ROW = "🤖 Claude Code:"
+KIT_ROW = "📦 Session Kit:"
+SETUP_ROW = "📝 Session Kit setup (your mail box, you as operator):"
+PLUGINS_ROW = "🧩 Claude Code plugins:"
+EARS_ROW = "🧠 Ears voice model:"
+SERVICES_ROW = "👂 Ears services (mouth, keeper, mail):"
+SPEECH_ROW = "💬 Speech server on port 8890:"
 
 
 @pytest.fixture
@@ -91,9 +101,15 @@ def test_everything_here_reads_found_row_by_row_and_exits_0(linux: FakeLinux):
         assert row(r.out, prefix) == f"{prefix} found"
     assert row(r.out, NOTMUCH_ROW) == f"{NOTMUCH_ROW} found"
     assert row(r.out, PORTAUDIO_ROW) == f"{PORTAUDIO_ROW} found"
+    assert row(r.out, CLAUDE_ROW) == f"{CLAUDE_ROW} found, 2.1.310"
+    assert row(r.out, KIT_ROW) == f"{KIT_ROW} found, 0.3.1"
+    assert row(r.out, SETUP_ROW) == f"{SETUP_ROW} done"
+    assert row(r.out, PLUGINS_ROW) == f"{PLUGINS_ROW} found"
+    assert row(r.out, EARS_ROW) == f"{EARS_ROW} found"
+    assert row(r.out, SERVICES_ROW) == f"{SERVICES_ROW} found"
     assert "→" not in r.out
-    assert "✅ Nothing above is missing: this Linux has what the kit needs." in r.out
-    assert f"    {REPO_URL}" in r.out
+    assert "✅ Nothing is missing: Session Kit is all here." in r.out
+    assert "installs nothing on Linux" not in r.out
 
 
 def test_the_rows_come_in_order(linux: FakeLinux):
@@ -110,9 +126,88 @@ def test_the_rows_come_in_order(linux: FakeLinux):
         PORTAUDIO_ROW,
         APT_ROWS["pactl"][0],
         "🌿 git:",
+        CLAUDE_ROW,
+        KIT_ROW,
+        SETUP_ROW,
+        PLUGINS_ROW,
+        EARS_ROW,
+        SERVICES_ROW,
+        SPEECH_ROW,
     ]
     at = [out.index(p) for p in order]
     assert at == sorted(at), out
+
+
+# --- The kit's own rows: the Mac's, on Linux ----------------------------------------
+
+KIT_REMEDIES = {
+    # what to take away from a whole Linux, the row, the line under it
+    "kit": (KIT_ROW, "    → uv tool install --python 3.14 sessionkit"),
+    "setup": (SETUP_ROW, "    → sessionkit setup"),
+    "plugin": (PLUGINS_ROW, None),
+    "ears_model": (EARS_ROW, "    → ears install"),
+    "services": (SERVICES_ROW, "    → ears services install --agent claude"),
+}
+
+
+@pytest.mark.parametrize("flag", list(KIT_REMEDIES))
+def test_each_kit_row_missing_alone_exits_1_with_its_remedy(linux: FakeLinux, flag):
+    linux.everything()
+    (linux.state / flag).unlink()
+    if flag == "kit":
+        # `uv tool list` is what finds the kit; setup's dry run needs it too.
+        (linux.state / "setup").unlink()
+    r = linux.run("--check")
+    assert r.rc == 1, r.out
+    prefix, remedy = KIT_REMEDIES[flag]
+    assert f"{prefix} missing" in r.out or f"{prefix} not done" in r.out, r.out
+    if remedy:
+        assert remedy in lines_under(r.out, prefix), r.out
+    assert "    curl -fsSL https://sessionkit.ai/install.sh | bash" in r.out
+    assert not [c for c in r.calls if c.split()[0] in ("sudo", "apt", "apt-get")], r.calls
+
+
+def test_claude_code_missing_alone_is_a_row_with_its_installer(linux: FakeLinux):
+    linux.everything()
+    (linux.home / ".local" / "bin" / "claude").unlink()
+    r = linux.run("--check")
+    assert r.rc == 1, r.out
+    assert row(r.out, CLAUDE_ROW) == f"{CLAUDE_ROW} missing"
+    assert lines_under(r.out, CLAUDE_ROW) == ["    → curl -fsSL https://claude.ai/install.sh | bash"]
+
+
+def test_the_speech_server_is_named_as_not_checked_and_the_port_is_not_asked(linux: FakeLinux):
+    linux.everything()
+    r = linux.run("--check")
+    assert r.rc == 0, r.out
+    assert row(r.out, SPEECH_ROW) == (
+        f"{SPEECH_ROW} not checked (mlx-audio: Apple silicon only)"
+    )
+    assert "🔌" not in r.out
+    # Nothing here asked for the speech server, lsof, nc or curl.
+    assert {c.split()[0] for c in r.calls} <= {
+        "uname", "id", "systemctl", "uv", "python3.14", "ldconfig", "claude",
+        "sessionkit", "ears", "pager",
+    }, r.calls
+
+
+def test_with_no_systemd_the_ears_services_are_not_checked_and_do_not_count(linux: FakeLinux):
+    linux.everything()
+    (linux.sysroot / "run" / "systemd" / "system").rmdir()
+    r = linux.run("--check")
+    assert r.rc == 1, r.out
+    assert row(r.out, SERVICES_ROW) == f"{SERVICES_ROW} not checked (no systemd --user)"
+    # One row missing: systemd itself.
+    assert "🩺 1 row above is missing: the → line under it says what to run." in r.out
+    assert "    curl -fsSL https://sessionkit.ai/install.sh | bash" not in r.out
+
+
+def test_no_speech_leaves_the_ears_services_out_of_the_check(linux: FakeLinux):
+    linux.everything()
+    (linux.state / "services").unlink()
+    r = linux.run("--check", "--no-speech")
+    assert r.rc == 0, r.out
+    assert row(r.out, SERVICES_ROW) == f"{SERVICES_ROW} left out (--no-speech)"
 
 
 # --- A bare Ubuntu: every need missing, each with its apt line ---------------------
@@ -129,10 +224,12 @@ def test_a_bare_ubuntu_names_each_apt_line_never_runs_one_and_exits_1(linux: Fak
     assert lines_under(r.out, NOTMUCH_ROW) == ["    → sudo apt install notmuch"]
     assert lines_under(r.out, UV_ROW) == ["    → curl -LsSf https://astral.sh/uv/install.sh | sh"]
     assert row(r.out, PYTHON_ROW) == f"{PYTHON_ROW} not checked (no uv to ask)"
-    # Missing and counted: systemd, uv, tmux, ffmpeg, PortAudio, pactl, git.
-    # notmuch is optional, and Python is not checked: neither counts.
-    assert "🩺 7 rows above are missing: the → lines under each say what to run." in r.out
-    assert "This check ran none of them: each is yours to run." in r.out
+    # Missing and counted: systemd, uv, tmux, ffmpeg, PortAudio, pactl, git,
+    # then Claude Code, the kit, setup, the plugins and the ears' model.
+    # notmuch is optional, Python is not checked and the ears' services are
+    # not checked with no systemd: none of those counts.
+    assert "🩺 12 rows above are missing: the → lines under each say what to run." in r.out
+    assert "    curl -fsSL https://sessionkit.ai/install.sh | bash" in r.out
     # Read-only: nothing written, nothing installed, no sudo, no apt.
     assert linux.tree() == before
     assert not [c for c in r.calls if c.split()[0] in ("sudo", "apt", "apt-get")], r.calls

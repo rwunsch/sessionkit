@@ -336,20 +336,33 @@ linux_command_row() {
         return 0
     fi
     say "$2: $(missing missing)"
-    [[ "${5:-}" == optional ]] || MISSING_ROWS=$((MISSING_ROWS + 1))
+    if [[ "${5:-}" == optional ]]; then
+        NOTMUCH_MISSING=yes
+    else
+        MISSING_ROWS=$((MISSING_ROWS + 1))
+        APT_MISSING+=("$3")
+        UPSTREAM_MISSING+=("$4")
+    fi
     linux_remedy "$3" "$4"
 }
 
-check_linux() {
-    MISSING_ROWS=0
-    local where="" version="" wsl=no
+# The system's rows. They set what the install reads: LINUX_APT, SYSTEMD_OK,
+# WSL and WSLG, UV, and the packages missing, as apt names them (APT_MISSING)
+# and as their upstream names them (UPSTREAM_MISSING).
+check_linux_system() {
+    APT_MISSING=() UPSTREAM_MISSING=() NOTMUCH_MISSING=no
+    SYSTEMD_OK=no SYSTEMD_WHY="" WSL=no WSLG=no
+    local where="" version=""
     linux_os_release
     [[ -r "$LINUX_ROOT/proc/version" ]] && version=$(<"$LINUX_ROOT/proc/version")
     case "$version" in
         *[Mm]icrosoft*)
-            wsl=yes
+            WSL=yes
             where=" on WSL"
-            [[ -d "$LINUX_ROOT/mnt/wslg" ]] && where=" on WSL2 (WSLg audio)"
+            if [[ -d "$LINUX_ROOT/mnt/wslg" ]]; then
+                WSLG=yes
+                where=" on WSL2 (WSLg audio)"
+            fi
             ;;
     esac
     say "🐧 Linux: ${LINUX_ID:-unknown}${LINUX_VERSION:+ $LINUX_VERSION}$where"
@@ -360,7 +373,8 @@ check_linux() {
     if [[ ! -d "$LINUX_ROOT/run/systemd/system" ]]; then
         say "🔧 systemd --user: $(missing "missing (systemd is not running)")"
         MISSING_ROWS=$((MISSING_ROWS + 1))
-        if [[ "$wsl" == yes ]]; then
+        SYSTEMD_WHY=not-running
+        if [[ "$WSL" == yes ]]; then
             say "${REMEDY}in /etc/wsl.conf, under [boot]: systemd=true; then, in Windows:"
             say "${REMEDY_MORE}wsl --shutdown"
         else
@@ -369,9 +383,11 @@ check_linux() {
         fi
     elif "$systemctl" --user show-environment >/dev/null 2>&1 </dev/null; then
         say "🔧 systemd --user: $(found found)"
+        SYSTEMD_OK=yes
     else
         say "🔧 systemd --user: $(missing "missing (systemctl --user does not answer)")"
         MISSING_ROWS=$((MISSING_ROWS + 1))
+        SYSTEMD_WHY=no-answer
         say "${REMEDY}open a login session of your own (not su or sudo), then check:"
         say "${REMEDY_MORE}systemctl --user show-environment"
     fi
@@ -424,35 +440,24 @@ check_linux() {
         else
             say "🔊 PortAudio (for the voice): $(missing missing)"
             MISSING_ROWS=$((MISSING_ROWS + 1))
+            APT_MISSING+=(libportaudio2)
+            UPSTREAM_MISSING+=(portaudio)
             linux_remedy libportaudio2 portaudio
         fi
     fi
 
     linux_command_row pactl "🔉 pactl (PulseAudio or PipeWire client)" pulseaudio-utils "pulseaudio's pactl"
     linux_command_row git "🌿 git" git git
-    say ""
-
-    if ((MISSING_ROWS == 0)); then
-        say "✅ ${BOLD}Nothing above is missing: this Linux has what the kit needs.${RESET}"
-    else
-        if ((MISSING_ROWS == 1)); then
-            say "🩺 ${BOLD}1 row above is missing:${RESET} the → line under it says what to run."
-        else
-            say "🩺 ${BOLD}$MISSING_ROWS rows above are missing:${RESET} the → lines under each say what to run."
-        fi
-        say "This check ran none of them: each is yours to run."
-    fi
-    say "The installer installs nothing on Linux: go step by step with"
-    say "INSTALL.md, at:"
-    say "    $REPO_URL"
-    ((MISSING_ROWS == 0)) && return "$EXIT_OK"
-    return "$EXIT_MISSING"
 }
 
 # --- The checks: each is read-only, and none installs -----------------------
 
 check_all() {
     MISSING_ROWS=0
+    if [[ "$OS" == Linux ]]; then
+        check_all_linux
+        return 0
+    fi
     [[ "$CHECK" == yes ]] || say "🔍 ${BOLD}Checking this Mac${RESET}"
 
     local ver arch
@@ -542,6 +547,14 @@ check_all() {
         fi
     done
 
+    check_kit_rows
+    say ""
+}
+
+# --- The kit's own rows, the same on macOS and on Linux --------------------------
+
+check_kit_rows() {
+    local out rc
     KIT=no
     if [[ -n "$UV" ]]; then
         out=$("$UV" tool list 2>/dev/null </dev/null | grep '^sessionkit v' | head -1)
@@ -556,7 +569,7 @@ check_all() {
     # Setup is done when its dry run exits 0. Any other exit puts it in the list.
     SETUP=no
     SK=$(find_tool sessionkit) || SK=""
-    local rc=1
+    rc=1
     if [[ "$KIT" == yes && -n "$SK" ]]; then
         "$SK" setup --dry-run >/dev/null 2>&1 </dev/null
         rc=$?
@@ -599,7 +612,23 @@ check_all() {
     check_row ears
 
     check_speech
-    check_port
+    [[ "$OS" == Linux ]] || check_port
+}
+
+# On Linux the system's rows come first (check_linux_system), then Claude Code
+# and the kit's: one list, so the doctor and the installer read the same rows.
+check_all_linux() {
+    [[ "$CHECK" == yes ]] || say "🔍 ${BOLD}Checking this Linux${RESET}"
+    check_linux_system
+    PORT_HOLDER="" SERVER_MISSING=no
+    CLAUDE=$(find_tool claude) || CLAUDE=""
+    if [[ -n "$CLAUDE" ]]; then
+        say "🤖 Claude Code: $(found found)$(version_of claude)"
+    else
+        say "🤖 Claude Code: $(missing missing)"
+    fi
+    check_row claude
+    check_kit_rows
     say ""
 }
 
@@ -762,9 +791,13 @@ check_speech() {
             printf '%s\n' "$out" | grep -qE '^keeper ' &&
             printf '%s\n' "$out" | grep -qE '^mail ' &&
             ! printf '%s\n' "$out" | grep -qE '^(mouth|keeper|mail) +not installed' &&
-            printf '%s\n' "$out" | grep -qE '^speech +mlx-audio on'; then
+            { [[ "$OS" == Linux ]] || printf '%s\n' "$out" | grep -qE '^speech +mlx-audio on'; }; then
             SPEECH_HERE=yes
         fi
+    fi
+    if [[ "$OS" == Linux ]]; then
+        check_speech_linux
+        return 0
     fi
     if [[ "$CHECK" == yes ]]; then
         check_speech_rows
@@ -776,6 +809,31 @@ check_speech() {
         say "👂 Speech server and ears: $(missing missing) (left out: --no-speech)"
     else
         say "👂 Speech server and ears: $(missing missing)"
+    fi
+}
+
+# On Linux the jobs are systemd --user units: the mouth, the keeper and the
+# mail job. The speech server is not one of them (mlx-audio runs on Apple
+# silicon only), so its row and its port are not asked. Without systemd --user
+# the jobs cannot be installed, and the systemd row already counts that.
+check_speech_linux() {
+    local what="👂 Ears services (mouth, keeper, mail)"
+    if [[ "$SYSTEMD_OK" != yes ]]; then
+        say "$what: not checked (no systemd --user)"
+    elif [[ "$SPEECH_HERE" == yes ]]; then
+        say "$what: $(found found)"
+    elif [[ "$SPEECH" == no ]]; then
+        if [[ "$CHECK" == yes ]]; then
+            say "$what: left out (--no-speech)"
+        else
+            say "$what: $(missing missing) (left out: --no-speech)"
+        fi
+    else
+        say "$what: $(missing missing)"
+    fi
+    check_row services
+    if [[ "$CHECK" == yes ]]; then
+        say "💬 Speech server on port $SPEECH_PORT: not checked (mlx-audio: Apple silicon only)"
     fi
 }
 
@@ -878,6 +936,9 @@ full_command_name() {
 # The steps, in the order they run. Setup runs after everything it reads is in
 # place, and the mail hooks after setup, last.
 STEP_ORDER=(homebrew brewpath uv claude brewset kit plugins ears speech setup hooks)
+# On Linux: the system packages first, then the same. The ears' services are
+# the Linux's speech step: the speech server is not one of them.
+STEP_ORDER_LINUX=(apt uv claude kit plugins ears services setup hooks)
 
 # Whether STEP is still to do on this Mac. plan() lists exactly these, and
 # --check reads a row as missing exactly when its step is here, so the doctor
@@ -894,6 +955,8 @@ step_needed() {
         plugins) [[ "$PLUGINS" == no ]] ;;
         ears) [[ "$EARS_MODEL" == no ]] ;;
         speech) [[ "$SPEECH" == yes && "$SPEECH_HERE" == no ]] ;;
+        apt) [[ "$LINUX_APT" == yes ]] && ((${#APT_MISSING[@]})) ;;
+        services) [[ "$SPEECH" == yes && "$SPEECH_HERE" == no && "$SYSTEMD_OK" == yes ]] ;;
         setup) [[ "$SETUP" == no ]] ;;
         # Not with a pager that has no verb: then there is nothing to run,
         # and the end screen names the step instead.
@@ -903,9 +966,10 @@ step_needed() {
 }
 
 plan() {
-    local s
+    local s order=("${STEP_ORDER[@]}")
+    [[ "$OS" == Linux ]] && order=("${STEP_ORDER_LINUX[@]}")
     STEPS=()
-    for s in "${STEP_ORDER[@]}"; do
+    for s in "${order[@]}"; do
         step_needed "$s" && STEPS+=("$s")
     done
     return 0
@@ -1032,7 +1096,7 @@ remedy() {
             say "${REMEDY}claude plugin install $PLUGIN"
             ;;
         ears) say "${REMEDY}ears install" ;;
-        speech) say "${REMEDY}ears ${SPEECH_ARGV[*]}" ;;
+        speech | services) say "${REMEDY}ears ${SPEECH_ARGV[*]}" ;;
         setup)
             if ((SETUP_RC == SETUP_STEPS_LEFT)); then
                 say "${REMEDY}sessionkit setup --dry-run"
@@ -1075,6 +1139,11 @@ print_list() {
 
 # Said after the list when --no-speech leaves the speech server out.
 print_speech_later() {
+    if [[ "$OS" == Linux ]]; then
+        say "To run the ears' services later (the mouth, the keeper and the mail job):"
+        say "    ears ${SPEECH_ARGV[*]}"
+        return 0
+    fi
     say "To hear you and take phone calls later, install the speech server"
     say "and the ears (about 4.1 GB):"
     say "    ears ${SPEECH_ARGV[*]}"
@@ -1086,6 +1155,7 @@ warnings() {
 }
 
 warn_intel() {
+    [[ "$OS" == Linux ]] && return 0
     if [[ "$ARCH_WORDS" != "Apple silicon" ]]; then
         say "🔶 An Intel Mac: Session Kit is tested on Apple silicon."
     fi
@@ -1100,6 +1170,8 @@ warn_versions() {
 }
 
 warn_disk() {
+    # Not measured on Linux: its list is a different one.
+    [[ "$OS" == Linux ]] && return 0
     local free_kb free_gb
     free_kb=$(df -k "$HOME" 2>/dev/null | awk 'NR == 2 {print $4}')
     if [[ "$free_kb" =~ ^[0-9]+$ ]]; then
@@ -1519,7 +1591,15 @@ check_end() {
         warn_intel
     fi
     warn_versions
-    if ((${#STEPS[@]} == 0)) && [[ "$SERVER_MISSING" != yes ]]; then
+    # A row can be missing with no step to add it (Linux: systemd --user, or
+    # a package on a distribution that is not Debian), so Linux reads the count.
+    local clean=no
+    if [[ "$OS" == Linux ]]; then
+        ((MISSING_ROWS == 0)) && clean=yes
+    elif ((${#STEPS[@]} == 0)) && [[ "$SERVER_MISSING" != yes ]]; then
+        clean=yes
+    fi
+    if [[ "$clean" == yes ]]; then
         say "✅ ${BOLD}Nothing is missing: Session Kit is all here.${RESET}"
         if [[ "$SPEECH" == no && "$SPEECH_HERE" == no ]]; then
             print_speech_later
@@ -1546,10 +1626,6 @@ main() {
     if [[ "$CHECK" == yes ]]; then
         check_front
         refuse_early
-        if [[ "$OS" == Linux ]]; then
-            check_linux
-            exit $?
-        fi
         check_all
         check_end
         exit $?
