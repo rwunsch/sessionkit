@@ -175,7 +175,8 @@ function Test-WslKit {
         # failure, or another language, stays unsure.
         if ($l.Out -match 'no running distributions') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'WSL is not running'; return }
         # A PC without WSL, or without a distribution: no WSL kit can run there.
-        if ($l.Out -match 'no installed distributions|is not installed') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'no WSL distribution installed'; return }
+        # Without WSL its stub answers in UTF-16, WSL_UTF8 or not: a NUL per letter.
+        if (($l.Out -replace "`0", '') -match 'no installed distributions|is not installed') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'no WSL distribution installed'; return }
         Add-WslUnsure ('wsl --list exit {0}' -f $l.Code); return
     }
     $running = @($l.Out -split "`r?`n" | Where-Object { $_.Trim() })
@@ -219,9 +220,9 @@ function Test-Kit {
 }
 
 # Mail search (notmuch) is not on Windows yet (Robert's decision for the
-# start), so on Windows these two setup steps are always left: setup counts as
+# start), so on Windows these setup steps are always left: setup counts as
 # done when they are the only ones, and an info row says search is missing.
-$MailSearchSteps = @('notmuch-profile', 'notmuch-index')
+$MailSearchSteps = @('notmuch-profile', 'notmuch-index', 'notmuch-hook')
 
 # The ids of the steps setup leaves, from its "  N. ID (STATE): DETAIL" lines.
 function Get-SetupLeft {
