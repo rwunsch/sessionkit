@@ -86,7 +86,10 @@ function Find-Tool {
 function Invoke-Tool {
     param([string]$Path, [string[]]$Arguments)
     $ErrorActionPreference = 'Continue'
-    $out = & $Path @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String
+    $out = & $Path @Arguments 2>&1 | ForEach-Object {
+        # 5.1 names an empty stderr line after its class
+        if ("$_" -eq 'System.Management.Automation.RemoteException') { '' } else { "$_" }
+    } | Out-String
     return @{ Code = $LASTEXITCODE; Out = $out }
 }
 
@@ -496,7 +499,9 @@ function Invoke-Shown {
     $t = Find-Tool $Name
     if (-not $t) { throw ('{0} is not on PATH' -f $Name) }
     $r = Invoke-Tool $t $Arguments
-    if ($r.Out.Trim()) { Write-Output $r.Out.TrimEnd() }
+    # Write-Host: its callers throw this function's output away or read its
+    # exit code, and a tool that fails must be seen saying why.
+    if ($r.Out.Trim()) { Write-Host $r.Out.TrimEnd() }
     if ($Allowed -notcontains $r.Code) { throw ('{0} {1}: exit {2}' -f $Name, ($Arguments -join ' '), $r.Code) }
     return $r.Code
 }
