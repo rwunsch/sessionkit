@@ -61,3 +61,22 @@ state can work; sessionview's frame overlaps Rex's own UI; the real work is a mu
 backend seam in sessiontools and sessionview (with or without Rex). Verdict: worth it as an
 optional backend, mainly for Windows, not as the base. Cheapest decisive step: install Rex
 on the laptop (needs Robert's yes) and test the five rows above, pane process ids first.
+
+**Tested 2026-12-24 (Robert's yes), Rex 1.0.1 for Linux amd64 in WSL**, the official
+release archive (SHA-256 checked), run as an isolated foreground server (own socket and
+state dir, `--restore=false`, CLI with `--autostart=false`), then stopped and removed:
+
+| Need | Rex command | Result (n=1 each) |
+|---|---|---|
+| start a session with a program | `rex new NAME --cwd DIR -- bash` | works; `--json` gives session, window and block ids |
+| stable, unique ids | `block:<uuid>` | unique across sessions (psmux's ids repeat per server) |
+| a pane's process | not in `rex block ls --json`; `rex block call -b ID process` | gives the foreground process with its pid (matched the shell's pid); every process in a block also carries `REX_BLOCK=<id>` in its environment |
+| read the screen | `rex capture -b ID --trim` | works, UTF-8 intact |
+| send text and keys | `rex send -b ID TEXT`, `rex send-key -b ID enter` / `ctrl+c` | works; `--submit` (in the docs) is not in 1.0.1 |
+
+So the decisive question is answered: Session Kit can find which block a session runs in
+(one `process` call per block, or `REX_BLOCK` from the process's environment on Linux and
+macOS). Not tested yet: the Windows server and client, mouse and UI, and attaching a
+client. Notes: `rex server install` (the default of the --user script) sets up a service
+at boot, so it was not used; even with `--state-dir`, Rex wrote `~/.local/state/rex`
+(host-id, machine-owner), which was removed after the test.
