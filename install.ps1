@@ -17,6 +17,7 @@
 
 param(
     [switch]$Check,
+    [switch]$DryRun,
     [switch]$Help
 )
 
@@ -45,6 +46,9 @@ $script:ExitCode = 0
 #   Add-Row -Name 'Git Bash' -State ok      -Detail 'C:\Program Files\Git\bin\bash.exe'
 #   Add-Row -Name 'uv'       -State missing -Detail 'not on PATH' -Fix 'winget install --scope user astral-sh.uv'
 #
+# A missing row that an install step adds names it with -Step (a name in
+# $InstallSteps below); -DryRun lists those steps.
+#
 # States: ok, missing (counts toward the exit code, Fix says how to add it),
 # warn (worth knowing, never fails the check), info (a plain fact).
 # A row must not change anything: no installs, no settings, no files written.
@@ -58,9 +62,10 @@ function Add-Row {
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][ValidateSet('ok', 'missing', 'warn', 'info')][string]$State,
         [string]$Detail = '',
-        [string]$Fix = ''
+        [string]$Fix = '',
+        [string]$Step = ''
     )
-    [void]$script:Rows.Add([pscustomobject]@{ Name = $Name; State = $State; Detail = $Detail; Fix = $Fix })
+    [void]$script:Rows.Add([pscustomobject]@{ Name = $Name; State = $State; Detail = $Detail; Fix = $Fix; Step = $Step })
 }
 
 # A command on PATH, or $null. Never the WSL launcher for bash.
@@ -108,7 +113,7 @@ function Test-GitBash {
             return
         }
     }
-    Add-Row -Name 'Git Bash' -State missing -Detail 'not found (hooks and Claude Code need it)' -Fix 'winget install --scope user Git.Git'
+    Add-Row -Name 'Git Bash' -State missing -Detail 'not found (hooks and Claude Code need it)' -Fix 'winget install --scope user Git.Git' -Step 'git'
 }
 
 # A Session Kit already running in WSL hears the same microphone: both would
@@ -134,7 +139,7 @@ function Test-Claude {
         $v = (Invoke-Tool $c @('--version')).Out.Trim()
         Add-Row -Name 'Claude Code' -State ok -Detail $v
     } else {
-        Add-Row -Name 'Claude Code' -State missing -Detail 'not on PATH' -Fix 'Claude Code for Windows: https://claude.ai/download'
+        Add-Row -Name 'Claude Code' -State missing -Detail 'not on PATH' -Fix 'Claude Code for Windows: https://claude.ai/download' -Step 'claude'
     }
 }
 
@@ -147,21 +152,21 @@ function Test-Kit {
     if ($line) {
         Add-Row -Name 'Session Kit' -State ok -Detail $line.Substring('sessionkit v'.Length)
     } else {
-        Add-Row -Name 'Session Kit' -State missing -Detail 'not installed' -Fix ("uv tool install --python {0} sessionkit" -f $KitPython)
+        Add-Row -Name 'Session Kit' -State missing -Detail 'not installed' -Fix ("uv tool install --python {0} sessionkit" -f $KitPython) -Step 'kit'
     }
 }
 
 # Setup is done when its dry run exits 0; 4 means mail steps are left.
 function Test-Setup {
     $sk = Find-Tool 'sessionkit'
-    if (-not $sk) { Add-Row -Name 'Session Kit setup' -State missing -Detail 'needs Session Kit first' -Fix 'sessionkit setup'; return }
+    if (-not $sk) { Add-Row -Name 'Session Kit setup' -State missing -Detail 'needs Session Kit first' -Fix 'sessionkit setup' -Step 'setup'; return }
     $code = (Invoke-Tool $sk @('setup', '--dry-run')).Code
     if ($code -eq 0) {
         Add-Row -Name 'Session Kit setup' -State ok -Detail 'done'
     } elseif ($code -eq $SetupStepsLeft) {
-        Add-Row -Name 'Session Kit setup' -State missing -Detail 'mail steps left' -Fix 'sessionkit setup'
+        Add-Row -Name 'Session Kit setup' -State missing -Detail 'mail steps left' -Fix 'sessionkit setup' -Step 'setup'
     } else {
-        Add-Row -Name 'Session Kit setup' -State missing -Detail 'not done' -Fix 'sessionkit setup'
+        Add-Row -Name 'Session Kit setup' -State missing -Detail 'not done' -Fix 'sessionkit setup' -Step 'setup'
     }
 }
 
@@ -173,16 +178,19 @@ function Test-Hooks {
 
 function Test-Plugins {
     $c = Find-Tool 'claude'
-    if (-not $c) { Add-Row -Name 'Claude Code plugins' -State missing -Detail 'needs Claude Code first' -Fix "claude plugin install $Plugin"; return }
+    if (-not $c) { Add-Row -Name 'Claude Code plugins' -State missing -Detail 'needs Claude Code first' -Fix "claude plugin install $Plugin" -Step 'plugins'; return }
     $out = (Invoke-Tool $c @('plugin', 'list')).Out
     if ($out -match [regex]::Escape($Plugin)) {
         Add-Row -Name 'Claude Code plugins' -State ok -Detail $Plugin
     } else {
-        Add-Row -Name 'Claude Code plugins' -State missing -Detail 'missing' -Fix ("claude plugin marketplace add {0}; claude plugin install {1}" -f $Marketplace, $Plugin)
+        Add-Row -Name 'Claude Code plugins' -State missing -Detail 'missing' -Fix ("claude plugin marketplace add {0}; claude plugin install {1}" -f $Marketplace, $Plugin) -Step 'plugins'
     }
 }
 
+# Said only when a speech port does not answer (Test-SpeechPorts runs first).
 function Test-VoiceNote {
+    $silent = @($script:Rows | Where-Object { (@('Speech to text', 'Text to speech') -contains $_.Name) -and $_.State -ne 'ok' }).Count
+    if ($silent -eq 0) { return }
     Add-Row -Name 'Speech servers' -State info -Detail 'they run in WSL: after a Windows logon, native voice is deaf and mute until WSL runs'
 }
 
@@ -191,7 +199,7 @@ function Test-VoiceNote {
 function Test-Uv {
     $uv = Find-Tool 'uv'
     if ($uv) { Add-Row -Name 'uv' -State ok -Detail (Invoke-Tool $uv @('--version')).Out.Trim() }
-    else { Add-Row -Name 'uv' -State missing -Detail 'not on PATH' -Fix 'winget install --scope user astral-sh.uv' }
+    else { Add-Row -Name 'uv' -State missing -Detail 'not on PATH' -Fix 'winget install --scope user astral-sh.uv' -Step 'uv' }
 }
 
 # winget lists the Visual C++ runtime as something uv needs. Whether adding it
@@ -207,7 +215,7 @@ function Test-VcRuntime {
 function Test-Packages {
     $p = Find-Tool 'psmux'
     if ($p) { Add-Row -Name 'psmux' -State ok -Detail $p }
-    else { Add-Row -Name 'psmux' -State missing -Detail 'not on PATH (sessions run in it)' -Fix 'winget install --scope user marlocarlo.psmux' }
+    else { Add-Row -Name 'psmux' -State missing -Detail 'not on PATH (sessions run in it)' -Fix 'winget install --scope user marlocarlo.psmux' -Step 'psmux' }
     $f = Find-Tool 'ffmpeg'
     if ($f) { Add-Row -Name 'ffmpeg' -State ok -Detail $f }
     else { Add-Row -Name 'ffmpeg' -State info -Detail 'not on PATH: voices play, but not at one loudness (winget install --scope user Gyan.FFmpeg)' }
@@ -282,7 +290,7 @@ function Test-Voice {
 function Add-MailProgramRow {
     param($Said)
     if (-not $Said.ContainsKey('message')) { return }
-    if (-not $Said['message']) { Add-Row -Name 'Mail program' -State missing -Detail 'voice does not find message.exe' -Fix ("uv tool install --python {0} sessionkit" -f $KitPython); return }
+    if (-not $Said['message']) { Add-Row -Name 'Mail program' -State missing -Detail 'voice does not find message.exe' -Fix ("uv tool install --python {0} sessionkit" -f $KitPython) -Step 'kit'; return }
     $v = (Invoke-Tool $Said['message'] @('--version')).Out.Trim()
     if ($Said['mail version'] -and ($v -notlike ('*' + $Said['mail version'] + '*'))) {
         Add-Row -Name 'Mail program' -State warn -Detail ('{0} says "{1}", the kit has {2}: another copy comes first' -f $Said['message'], $v, $Said['mail version'])
@@ -331,6 +339,56 @@ $CheckRows = @(
     'Test-VoiceNote'
 )
 
+# --- Install steps ------------------------------------------------------------
+#
+# One function Install-<Step> per name in $InstallSteps, in the order they run.
+# Each says its command through Invoke-Step, which only prints under -DryRun.
+# Real installing is not built yet: Invoke-Step refuses without -DryRun.
+# A step runs when a missing row names it; hooks runs whenever setup does
+# (install.sh turns the hooks on after setup).
+
+$InstallSteps = @('uv', 'psmux', 'git', 'claude', 'kit', 'plugins', 'setup', 'hooks')
+
+function Invoke-Step {
+    param([string]$Say, [scriptblock]$Run)
+    if ($DryRun) { Write-Output ('        would run: {0}' -f $Say); return }
+    throw 'installing is not built yet'
+}
+
+# SessionKit-NATIVE's steps: placeholders that print the row's own Fix.
+function Install-Uv { Invoke-Step 'winget install --scope user astral-sh.uv' {} }
+function Install-Psmux { Invoke-Step 'winget install --scope user marlocarlo.psmux' {} }
+function Install-Git { Invoke-Step 'winget install --scope user Git.Git' {} }
+
+# Claude Code's own Windows installer (the PowerShell line its docs give).
+function Install-Claude { Invoke-Step 'irm https://claude.ai/install.ps1 | iex' {} }
+function Install-Kit { Invoke-Step ('uv tool install --python {0} sessionkit' -f $KitPython) {} }
+function Install-Plugins {
+    Invoke-Step ('claude plugin marketplace add {0}  (only when not listed yet)' -f $Marketplace) {}
+    Invoke-Step ('claude plugin install {0}' -f $Plugin) {}
+}
+function Install-Setup { Invoke-Step 'sessionkit setup' {} }
+function Install-Hooks { Invoke-Step 'pager settings hooks on' {} }
+
+function Get-NeededSteps {
+    $named = @($script:Rows | Where-Object { $_.State -eq 'missing' -and $_.Step } | ForEach-Object { $_.Step })
+    $need = @($InstallSteps | Where-Object { $named -contains $_ })
+    if (($need -contains 'setup') -and -not ($need -contains 'hooks')) { $need += 'hooks' }
+    return ,$need
+}
+
+function Write-Plan {
+    $need = Get-NeededSteps
+    if ($need.Count -eq 0) { Write-Output 'Nothing to install.'; return }
+    Write-Output ('It would install these {0}, in this order (nothing runs: -DryRun):' -f $need.Count)
+    $i = 0
+    foreach ($s in $need) {
+        $i++
+        Write-Output ('{0,4}. {1}' -f $i, $s)
+        & ('Install-' + $s)
+    }
+}
+
 # --- Main -------------------------------------------------------------------
 
 function Write-Rows {
@@ -353,6 +411,7 @@ function Invoke-Checks {
 function Main {
     if ($Help) {
         Write-Output 'install.ps1 -Check    the doctor: what is there, what is missing; changes nothing'
+        Write-Output 'install.ps1 -DryRun   the checks, then each install step it would run; runs none'
         $script:ExitCode = $Exit.Ok; return
     }
     # Folders made from an elevated prompt were closed to the person's own
@@ -361,12 +420,17 @@ function Main {
         Write-Output 'Please run this from a normal PowerShell, not as administrator.'
         $script:ExitCode = $Exit.Refused; return
     }
-    if (-not $Check) {
-        Write-Output 'Installing is not built yet. Run with -Check to see what is there.'
+    if (-not ($Check -or $DryRun)) {
+        Write-Output 'Installing is not built yet. Run with -Check or -DryRun to see what is there.'
         $script:ExitCode = $Exit.NotBuilt; return
     }
     Invoke-Checks
     Write-Rows
+    if ($DryRun) {
+        Write-Output ''
+        Write-Plan
+        $script:ExitCode = $Exit.Ok; return
+    }
     $missing = @($script:Rows | Where-Object { $_.State -eq 'missing' }).Count
     if ($missing -gt 0) {
         Write-Output ''
