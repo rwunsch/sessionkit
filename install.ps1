@@ -18,6 +18,8 @@
 param(
     [switch]$Check,
     [switch]$DryRun,
+    [switch]$Yes,
+    [string]$Source = '',
     [switch]$Help
 )
 
@@ -37,7 +39,7 @@ $WslKeeper = 'dev.sessionkit.voice.ears-keeper.service'
 # The voice jobs: the keeper, the mouth, the mail job, the sounds. The speech
 # servers stay in WSL for now. The seat it wakes is install.sh's.
 $VoiceArguments = @('services', 'install', '--only', 'keeper,mouth,mail,sounds', '--agent', 'claude')
-$Exit = @{ Ok = 0; Missing = 1; Refused = 2; NotBuilt = 3 }
+$Exit = @{ Ok = 0; Missing = 1; Refused = 2; Failed = 3 }
 # Main sets this; its own Write-Output lines must not become its return value.
 $script:ExitCode = 0
 
@@ -121,18 +123,70 @@ function Test-GitBash {
 
 # A Session Kit already running in WSL hears the same microphone: both would
 # answer. Only asks a distribution that is already running, so it never starts
-# WSL itself.
+# WSL itself. An answer it cannot read counts as running: a failed probe must
+# never let two kits listen at once ($script:WslKitMaybe, read before any step
+# that would turn listening on).
+$WslNotRunning = @('inactive', 'failed', 'unknown')
+$script:WslKitMaybe = $false
+
+# A program with a time limit. Returns @{ Code; Out }, Code -1 when it did not
+# finish in time (then it is stopped).
+function Invoke-ToolTimed {
+    param([string]$Path, [string[]]$Arguments, [int]$Seconds = 8)
+    $pi = New-Object System.Diagnostics.ProcessStartInfo
+    $pi.FileName = $Path
+    $pi.Arguments = (@($Arguments | ForEach-Object { if ($_ -match '\s') { '"{0}"' -f $_ } else { $_ } }) -join ' ')
+    $pi.UseShellExecute = $false
+    $pi.RedirectStandardOutput = $true
+    $pi.RedirectStandardError = $true
+    # wsl.exe waits on an inherited input; give it a closed one.
+    $pi.RedirectStandardInput = $true
+    $pi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $pi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($pi)
+    $p.StandardInput.Close()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($Seconds * 1000)) {
+        try { $p.Kill() } catch { }
+        return @{ Code = -1; Out = '' }
+    }
+    $p.WaitForExit()
+    return @{ Code = $p.ExitCode; Out = ($outTask.Result + $errTask.Result) }
+}
+
+function Add-WslUnsure {
+    param([string]$Why)
+    $script:WslKitMaybe = $true
+    Add-Row -Name 'Session Kit in WSL' -State warn -Detail ('could not be asked ({0}); if a kit runs in WSL, both would answer. Listening stays off after install.' -f $Why)
+}
+
 function Test-WslKit {
     $wsl = Find-Tool 'wsl'
     if (-not $wsl) { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'no WSL'; return }
     $env:WSL_UTF8 = '1'
-    $running = (Invoke-Tool $wsl @('--list', '--running', '--quiet')).Out -split "`r?`n" | Where-Object { $_.Trim() }
-    if (-not $running) { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'WSL is not running'; return }
-    $r = Invoke-Tool $wsl @('-e', 'systemctl', '--user', 'is-active', $WslKeeper)
-    if ($r.Out.Trim() -eq 'active') {
+    $l = Invoke-ToolTimed $wsl @('--list', '--running', '--quiet')
+    if ($l.Code -eq -1) { Add-WslUnsure 'wsl --list gave no answer in time'; return }
+    if ($l.Code -ne 0) {
+        # WSL's own words for "nothing running" (English Windows); any other
+        # failure, or another language, stays unsure.
+        if ($l.Out -match 'no running distributions') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'WSL is not running'; return }
+        Add-WslUnsure ('wsl --list exit {0}' -f $l.Code); return
+    }
+    $running = @($l.Out -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($running.Count -eq 0) { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'WSL is not running'; return }
+    $r = Invoke-ToolTimed $wsl @('-e', 'systemctl', '--user', 'is-active', $WslKeeper)
+    $said = $r.Out.Trim()
+    if ($r.Code -eq -1) { Add-WslUnsure 'WSL gave no answer in time'; return }
+    if ($said -eq 'active') {
+        $script:WslKitMaybe = $true
         Add-Row -Name 'Session Kit in WSL' -State warn -Detail 'running: a native kit would hear and answer too. Listening stays off after install until you choose.'
+    } elseif ($WslNotRunning -contains $said) {
+        Add-Row -Name 'Session Kit in WSL' -State info -Detail ('not running ({0})' -f $said)
     } else {
-        Add-Row -Name 'Session Kit in WSL' -State info -Detail 'not running'
+        $short = $said
+        if ($short.Length -gt 60) { $short = $short.Substring(0, 60) + '...' }
+        Add-WslUnsure ('answer: {0}' -f $short)
     }
 }
 
@@ -349,8 +403,8 @@ $CheckRows = @(
 # --- Install steps ------------------------------------------------------------
 #
 # One function Install-<Step> per name in $InstallSteps, in the order they run.
-# Each says its command through Invoke-Step, which only prints under -DryRun.
-# Real installing is not built yet: Invoke-Step refuses without -DryRun.
+# Each says its command through Invoke-Step, which only prints under -DryRun
+# and otherwise prints it and runs it. Nothing runs before the one question.
 # A step runs when a missing row names it; hooks runs whenever setup does
 # (install.sh turns the hooks on after setup).
 
@@ -359,7 +413,30 @@ $InstallSteps = @('uv', 'psmux', 'git', 'claude', 'kit', 'plugins', 'setup', 'ho
 function Invoke-Step {
     param([string]$Say, [scriptblock]$Run)
     if ($DryRun) { Write-Output ('        would run: {0}' -f $Say); return }
-    throw 'installing is not built yet'
+    Write-Output ('        running: {0}' -f $Say)
+    & $Run
+}
+
+# Claude Code's installer and uv both put programs in %USERPROFILE%\.local\bin
+# and neither adds it to PATH (code.claude.com/docs/en/troubleshoot-install).
+# This adds it to the user's own PATH, once; the question says so first.
+function Add-LocalBinToPath {
+    $bin = Join-Path $env:USERPROFILE '.local\bin'
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $user) { $user = '' }
+    $have = @($user -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $bin.TrimEnd('\')
+    if ($have) { return }
+    Invoke-Step ('add {0} to your user PATH' -f $bin) {
+        [Environment]::SetEnvironmentVariable('Path', (($user.TrimEnd(';') + ';' + $bin).TrimStart(';')), 'User')
+        Update-Path
+    }
+}
+
+function Test-LocalBinOnPath {
+    $bin = (Join-Path $env:USERPROFILE '.local\bin').TrimEnd('\')
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $user) { return $false }
+    return (@($user -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $bin)
 }
 
 # A winget package for this account alone: no administrator. All three have a
@@ -412,15 +489,86 @@ function Install-Voice {
     }
 }
 
-# Claude Code's own Windows installer (the PowerShell line its docs give).
-function Install-Claude { Invoke-Step 'irm https://claude.ai/install.ps1 | iex' {} }
-function Install-Kit { Invoke-Step ('uv tool install --python {0} sessionkit' -f $KitPython) {} }
-function Install-Plugins {
-    Invoke-Step ('claude plugin marketplace add {0}  (only when not listed yet)' -f $Marketplace) {}
-    Invoke-Step ('claude plugin install {0}' -f $Plugin) {}
+# Runs a tool found on PATH, shows its output, fails on a non-zero exit unless
+# that exit is in -Allowed. Returns the exit code.
+function Invoke-Shown {
+    param([string]$Name, [string[]]$Arguments, [int[]]$Allowed = @(0))
+    $t = Find-Tool $Name
+    if (-not $t) { throw ('{0} is not on PATH' -f $Name) }
+    $r = Invoke-Tool $t $Arguments
+    if ($r.Out.Trim()) { Write-Output $r.Out.TrimEnd() }
+    if ($Allowed -notcontains $r.Code) { throw ('{0} {1}: exit {2}' -f $Name, ($Arguments -join ' '), $r.Code) }
+    return $r.Code
 }
-function Install-Setup { Invoke-Step 'sessionkit setup' {} }
-function Install-Hooks { Invoke-Step 'pager settings hooks on' {} }
+
+# Claude Code's own Windows installer, the line its docs give
+# (code.claude.com/docs/en/setup, read 2026-12-24); no administrator needed.
+# It runs in a child PowerShell so its variables stay out of this script.
+function Install-Claude {
+    Invoke-Step 'irm https://claude.ai/install.ps1 | iex' {
+        $ps = Join-Path $PSHOME 'powershell.exe'
+        if (-not (Test-Path -LiteralPath $ps)) { $ps = Join-Path $PSHOME 'pwsh.exe' }
+        & $ps -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
+        if ($LASTEXITCODE -ne 0) { throw ('the Claude Code installer: exit {0}' -f $LASTEXITCODE) }
+    }
+    Add-LocalBinToPath
+}
+
+# From PyPI, or with -Source FOLDER from local package folders (one folder per
+# package with a pyproject.toml, as docs-local kit-src.sh makes them): each one
+# overrides the package of its name, and a sessionkit folder is installed itself.
+function Get-KitArguments {
+    $a = @('tool', 'install', '--python', $KitPython)
+    if (-not $Source) { return ,($a + @('sessionkit')) }
+    $root = (Resolve-Path -LiteralPath $Source).Path
+    $pkgs = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'pyproject.toml') })
+    if ($pkgs.Count -eq 0) { throw ('no package folders (with pyproject.toml) in {0}' -f $root) }
+    $lines = @($pkgs | ForEach-Object { '{0} @ file:///{1}' -f $_.Name, ($_.FullName -replace '\\', '/') })
+    $over = Join-Path $env:TEMP 'sessionkit-overrides.txt'
+    $a += @('--overrides', $over)
+    $kit = @($pkgs | Where-Object { $_.Name -eq 'sessionkit' })
+    if ($kit.Count -gt 0) { $a += $kit[0].FullName } else { $a += 'sessionkit' }
+    $script:OverrideLines = $lines
+    $script:OverrideFile = $over
+    return ,$a
+}
+
+function Install-Kit {
+    $a = Get-KitArguments
+    $say = 'uv {0}' -f ($a -join ' ')
+    if ($Source) { $say = '{0}  (overrides: {1})' -f $say, (($script:OverrideLines | ForEach-Object { ($_ -split ' ')[0] }) -join ', ') }
+    Invoke-Step $say {
+        if ($Source) { [IO.File]::WriteAllLines($script:OverrideFile, [string[]]$script:OverrideLines, (New-Object Text.UTF8Encoding($false))) }
+        [void](Invoke-Shown 'uv' $a)
+        Update-Path
+    }
+    Add-LocalBinToPath
+}
+
+function Install-Plugins {
+    Invoke-Step ('claude plugin marketplace add {0}  (only when not listed yet)' -f $Marketplace) {
+        $list = (Invoke-Tool (Find-Tool 'claude') @('plugin', 'marketplace', 'list')).Out
+        if ($list -notmatch [regex]::Escape(($Marketplace -split '/')[0])) { [void](Invoke-Shown 'claude' @('plugin', 'marketplace', 'add', $Marketplace)) }
+    }
+    Invoke-Step ('claude plugin install {0}' -f $Plugin) { [void](Invoke-Shown 'claude' @('plugin', 'install', $Plugin)) }
+}
+
+# Exit 4 is not a failure: the operator is set and mail steps are left for the
+# person, which the end says.
+function Install-Setup {
+    Invoke-Step 'sessionkit setup' {
+        $code = Invoke-Shown 'sessionkit' @('setup') -Allowed @(0, $SetupStepsLeft)
+        if ($code -eq $SetupStepsLeft) { $script:Left += 'mail steps from sessionkit setup (listed above)' }
+    }
+}
+
+# Never fails the install (install.sh): a refusal is left for the person.
+function Install-Hooks {
+    Invoke-Step 'pager settings hooks on' {
+        try { [void](Invoke-Shown 'pager' @('settings', 'hooks', 'on')) }
+        catch { $script:Left += ('mail hooks: {0}; or set "hooks": true in %USERPROFILE%\.sessionkit\mail\settings\mail.json' -f $_.Exception.Message) }
+    }
+}
 
 function Get-NeededSteps {
     $named = @($script:Rows | Where-Object { $_.State -eq 'missing' -and $_.Step } | ForEach-Object { $_.Step })
@@ -439,6 +587,51 @@ function Write-Plan {
         Write-Output ('{0,4}. {1}' -f $i, $s)
         & ('Install-' + $s)
     }
+}
+
+# The one question, then every needed step in order; the first failure stops.
+# Enter means yes, as in install.sh. It reads the console, and with no console
+# (input redirected) it refuses unless -Yes is given.
+function Invoke-Install {
+    $need = Get-NeededSteps
+    Write-Output ''
+    if ($need.Count -eq 0) { Write-Output 'Nothing to install.'; $script:ExitCode = $Exit.Ok; return }
+    Write-Output ('It will install these {0}, in this order:' -f $need.Count)
+    $i = 0
+    foreach ($s in $need) { $i++; Write-Output ('{0,4}. {1}' -f $i, $s) }
+    Write-Output ''
+    if (@($need | Where-Object { @('uv', 'psmux', 'git') -contains $_ }).Count -gt 0) {
+        Write-Output 'winget installs for your account only and accepts each package''s licence terms for you (--accept-package-agreements).'
+    }
+    if ((@($need | Where-Object { @('claude', 'kit') -contains $_ }).Count -gt 0) -and -not (Test-LocalBinOnPath)) {
+        Write-Output ('It adds {0} to your user PATH.' -f (Join-Path $env:USERPROFILE '.local\bin'))
+    }
+    Write-Output 'Nothing else in Windows changes, and listening stays off.'
+    if (-not $Yes) {
+        if ([Console]::IsInputRedirected) {
+            Write-Output 'No console to ask in: run it in a PowerShell window, or add -Yes.'
+            $script:ExitCode = $Exit.Refused; return
+        }
+        $a = Read-Host 'Install? [Y/n]'
+        if ($a -and ($a.Trim() -notmatch '^(y|yes)$')) { Write-Output 'Nothing installed.'; $script:ExitCode = $Exit.Refused; return }
+    }
+    $script:Left = @()
+    $i = 0
+    foreach ($s in $need) {
+        $i++
+        Write-Output ''
+        Write-Output ('{0}/{1}. {2}' -f $i, $need.Count, $s)
+        try { & ('Install-' + $s) }
+        catch {
+            Write-Output ('Stopped at {0}: {1}' -f $s, $_.Exception.Message)
+            Write-Output 'What ran before it stays installed; run this again to go on.'
+            $script:ExitCode = $Exit.Failed; return
+        }
+    }
+    Write-Output ''
+    Write-Output 'Done.'
+    foreach ($l in $script:Left) { Write-Output ('  left for you: {0}' -f $l) }
+    $script:ExitCode = $Exit.Ok
 }
 
 # --- Main -------------------------------------------------------------------
@@ -464,6 +657,8 @@ function Main {
     if ($Help) {
         Write-Output 'install.ps1 -Check    the doctor: what is there, what is missing; changes nothing'
         Write-Output 'install.ps1 -DryRun   the checks, then each install step it would run; runs none'
+        Write-Output 'install.ps1           the checks, one question, then the install (-Yes answers it)'
+        Write-Output '  -Source FOLDER      install the kit from local package folders instead of PyPI'
         $script:ExitCode = $Exit.Ok; return
     }
     # Folders made from an elevated prompt were closed to the person's own
@@ -472,10 +667,6 @@ function Main {
         Write-Output 'Please run this from a normal PowerShell, not as administrator.'
         $script:ExitCode = $Exit.Refused; return
     }
-    if (-not ($Check -or $DryRun)) {
-        Write-Output 'Installing is not built yet. Run with -Check or -DryRun to see what is there.'
-        $script:ExitCode = $Exit.NotBuilt; return
-    }
     Invoke-Checks
     Write-Rows
     if ($DryRun) {
@@ -483,6 +674,7 @@ function Main {
         Write-Plan
         $script:ExitCode = $Exit.Ok; return
     }
+    if (-not $Check) { Invoke-Install; return }
     $missing = @($script:Rows | Where-Object { $_.State -eq 'missing' }).Count
     if ($missing -gt 0) {
         Write-Output ''
