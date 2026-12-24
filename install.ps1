@@ -186,7 +186,139 @@ function Test-VoiceNote {
     Add-Row -Name 'Speech servers' -State info -Detail 'they run in WSL: after a Windows logon, native voice is deaf and mute until WSL runs'
 }
 
+# --- Packages, uv and voice (SessionKit-NATIVE)
+
+function Test-Uv {
+    $uv = Find-Tool 'uv'
+    if ($uv) { Add-Row -Name 'uv' -State ok -Detail (Invoke-Tool $uv @('--version')).Out.Trim() }
+    else { Add-Row -Name 'uv' -State missing -Detail 'not on PATH' -Fix 'winget install --scope user astral-sh.uv' }
+}
+
+# winget lists the Visual C++ runtime as something uv needs. Whether adding it
+# asks for an administrator is not tested, so this only says what is there.
+function Test-VcRuntime {
+    $k = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64'
+    $v = $null
+    if (Test-Path $k) { $v = Get-ItemProperty $k }
+    if ($v -and $v.Installed -eq 1) { Add-Row -Name 'Visual C++ runtime' -State info -Detail $v.Version }
+    else { Add-Row -Name 'Visual C++ runtime' -State info -Detail 'not installed: winget may add it together with uv' }
+}
+
+function Test-Packages {
+    $p = Find-Tool 'psmux'
+    if ($p) { Add-Row -Name 'psmux' -State ok -Detail $p }
+    else { Add-Row -Name 'psmux' -State missing -Detail 'not on PATH (sessions run in it)' -Fix 'winget install --scope user marlocarlo.psmux' }
+    $f = Find-Tool 'ffmpeg'
+    if ($f) { Add-Row -Name 'ffmpeg' -State ok -Detail $f }
+    else { Add-Row -Name 'ffmpeg' -State info -Detail 'not on PATH: voices play, but not at one loudness (winget install --scope user Gyan.FFmpeg)' }
+}
+
+# The kit's own python: $env:SESSIONTOOLS_PYTHON (what the hooks use), else uv's
+# tool environment. $null when there is no kit.
+function Get-KitPython {
+    if ($env:SESSIONTOOLS_PYTHON -and (Test-Path -LiteralPath $env:SESSIONTOOLS_PYTHON)) { return $env:SESSIONTOOLS_PYTHON }
+    $uv = Find-Tool 'uv'
+    if (-not $uv) { return $null }
+    $r = Invoke-Tool $uv @('tool', 'dir')
+    if ($r.Code -ne 0) { return $null }
+    $py = Join-Path $r.Out.Trim() 'sessionkit\Scripts\python.exe'
+    if (Test-Path -LiteralPath $py) { return $py }
+    return $null
+}
+
+# One python answers every voice row: KEY<tab>VALUE lines. It only reads. No
+# double quote in it: 5.1 drops them from a program's arguments.
+$VoiceProbe = @'
+import os, sys
+sys.stdout.reconfigure(encoding='utf-8')
+def say(key, f):
+    try: print(key, f(), sep='\t')
+    except Exception as e: print('error', key + ': ' + type(e).__name__ + ': ' + str(e).replace('\n', ' ')[:160], sep='\t')
+from ears import message_bin, services, winaudio
+from sessionplatform import procs
+from sessionplatform.services import current
+say('mic', lambda: winaudio.default_input_name() or '')
+say('speaker', lambda: winaudio.default_output_name() or '')
+say('model', lambda: str(services._silero_want()) if services._silero_want().is_file() else '')
+say('message', lambda: message_bin.find() or '')
+def job(name):
+    p = current().printed(services._label(name))
+    return 'absent' if p is None else p.state
+for name in ('keeper', 'mouth', 'mail', 'ears-sounds', 'mouth-sounds'): say('job ' + name, lambda: job(name))
+say('keepers', lambda: len(procs.without_launchers(q for q in procs.running() if 'ears.keeper' in q.argv)))
+def version():
+    from importlib.metadata import version as v
+    return v('sessionmail')
+say('mail version', version)
+'@
+
+function Test-Voice {
+    $py = Get-KitPython
+    if (-not $py) { Add-Row -Name 'Voice' -State info -Detail 'needs Session Kit first'; return }
+    $r = Invoke-Tool $py @('-B', '-c', $VoiceProbe)
+    $said = @{}
+    foreach ($line in ($r.Out -split "`r?`n")) {
+        $at = $line.IndexOf("`t")
+        if ($at -gt 0) {
+            if ($line.Substring(0, $at) -eq 'error') { Add-Row -Name 'Voice' -State warn -Detail $line.Substring($at + 1) }
+            else { $said[$line.Substring(0, $at)] = $line.Substring($at + 1).Trim() }
+        }
+    }
+    if ($r.Code -ne 0) {
+        $last = @($r.Out -split "`r?`n" | Where-Object { $_.Trim() })[-1]
+        Add-Row -Name 'Voice' -State warn -Detail ('the kit could not be asked: {0}' -f $last); return
+    }
+    foreach ($d in @(@('mic', 'Microphone'), @('speaker', 'Speaker'))) {
+        if ($said[$d[0]]) { Add-Row -Name $d[1] -State ok -Detail $said[$d[0]] }
+        elseif ($said.ContainsKey($d[0])) { Add-Row -Name $d[1] -State warn -Detail 'Windows has no default one' }
+    }
+    if ($said['model']) { Add-Row -Name 'Speech detector' -State ok -Detail $said['model'] }
+    elseif ($said.ContainsKey('model')) { Add-Row -Name 'Speech detector' -State missing -Detail 'the Silero model is not there' -Fix 'ears install' }
+    Add-MailProgramRow $said
+    Add-VoiceServiceRow $said
+}
+
+# An older message.exe found first makes mail folders the services cannot open.
+function Add-MailProgramRow {
+    param($Said)
+    if (-not $Said.ContainsKey('message')) { return }
+    if (-not $Said['message']) { Add-Row -Name 'Mail program' -State missing -Detail 'voice does not find message.exe' -Fix ("uv tool install --python {0} sessionkit" -f $KitPython); return }
+    $v = (Invoke-Tool $Said['message'] @('--version')).Out.Trim()
+    if ($Said['mail version'] -and ($v -notlike ('*' + $Said['mail version'] + '*'))) {
+        Add-Row -Name 'Mail program' -State warn -Detail ('{0} says "{1}", the kit has {2}: another copy comes first' -f $Said['message'], $v, $Said['mail version'])
+    } else { Add-Row -Name 'Mail program' -State ok -Detail ('{0} ({1})' -f $Said['message'], $v) }
+}
+
+# What the supervisor says, not only that a task is there: Task Scheduler
+# answers SUCCESS even when the program never starts.
+function Add-VoiceServiceRow {
+    param($Said)
+    $jobs = @($Said.Keys | Where-Object { $_ -like 'job *' } | Sort-Object)
+    if ($jobs.Count -eq 0) { return }
+    $there = @($jobs | Where-Object { $Said[$_] -ne 'absent' })
+    if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix 'ears services install'; return }
+    $bad = @($jobs | Where-Object { $Said[$_] -ne 'running' } | ForEach-Object { '{0} {1}' -f $_.Substring(4), $Said[$_] })
+    if ($bad.Count -gt 0) { Add-Row -Name 'Voice services' -State warn -Detail ('not all running: {0} (ears services status)' -f ($bad -join ', ')) }
+    else { Add-Row -Name 'Voice services' -State ok -Detail ('{0} running' -f $jobs.Count) }
+    if ($Said['keepers'] -and ([int]$Said['keepers'] -gt 1)) { Add-Row -Name 'Voice keeper' -State warn -Detail ('{0} run at once: everything is heard twice' -f $Said['keepers']) }
+}
+
+# Only a connection, nothing is sent.
+function Test-SpeechPorts {
+    foreach ($s in @(@('Speech to text', 2022), @('Text to speech', 8880))) {
+        $c = New-Object System.Net.Sockets.TcpClient
+        try {
+            $up = $c.ConnectAsync('127.0.0.1', $s[1]).Wait(1500)
+        } catch { $up = $false } finally { $c.Close() }
+        if ($up) { Add-Row -Name $s[0] -State ok -Detail ('127.0.0.1:{0} answers' -f $s[1]) }
+        else { Add-Row -Name $s[0] -State warn -Detail ('nothing answers on 127.0.0.1:{0}' -f $s[1]) }
+    }
+}
+
 $CheckRows = @(
+    'Test-Uv',
+    'Test-VcRuntime',
+    'Test-Packages',
     'Test-GitBash',
     'Test-WslKit',
     'Test-Claude',
@@ -194,6 +326,8 @@ $CheckRows = @(
     'Test-Setup',
     'Test-Hooks',
     'Test-Plugins',
+    'Test-Voice',
+    'Test-SpeechPorts',
     'Test-VoiceNote'
 )
 
