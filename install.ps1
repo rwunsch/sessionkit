@@ -34,6 +34,9 @@ $Plugin = 'sessionkit@sessionkit'
 $SetupStepsLeft = 4
 # The WSL kit's keeper: when it runs, a native kit would hear and answer too.
 $WslKeeper = 'dev.sessionkit.voice.ears-keeper.service'
+# The voice jobs: the keeper, the mouth, the mail job, the sounds. The speech
+# servers stay in WSL for now. The seat it wakes is install.sh's.
+$VoiceArguments = @('services', 'install', '--only', 'keeper,mouth,mail,sounds', '--agent', 'claude')
 $Exit = @{ Ok = 0; Missing = 1; Refused = 2; NotBuilt = 3 }
 # Main sets this; its own Write-Output lines must not become its return value.
 $script:ExitCode = 0
@@ -262,7 +265,11 @@ say('mail version', version)
 
 function Test-Voice {
     $py = Get-KitPython
-    if (-not $py) { Add-Row -Name 'Voice' -State info -Detail 'needs Session Kit first'; return }
+    if (-not $py) {
+        Add-Row -Name 'Speech detector' -State missing -Detail 'needs Session Kit first' -Fix 'ears install' -Step 'detector'
+        Add-Row -Name 'Voice services' -State missing -Detail 'needs Session Kit first' -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'
+        return
+    }
     $r = Invoke-Tool $py @('-B', '-c', $VoiceProbe)
     $said = @{}
     foreach ($line in ($r.Out -split "`r?`n")) {
@@ -281,7 +288,7 @@ function Test-Voice {
         elseif ($said.ContainsKey($d[0])) { Add-Row -Name $d[1] -State warn -Detail 'Windows has no default one' }
     }
     if ($said['model']) { Add-Row -Name 'Speech detector' -State ok -Detail $said['model'] }
-    elseif ($said.ContainsKey('model')) { Add-Row -Name 'Speech detector' -State missing -Detail 'the Silero model is not there' -Fix 'ears install' }
+    elseif ($said.ContainsKey('model')) { Add-Row -Name 'Speech detector' -State missing -Detail 'the Silero model is not there' -Fix 'ears install' -Step 'detector' }
     Add-MailProgramRow $said
     Add-VoiceServiceRow $said
 }
@@ -304,7 +311,7 @@ function Add-VoiceServiceRow {
     $jobs = @($Said.Keys | Where-Object { $_ -like 'job *' } | Sort-Object)
     if ($jobs.Count -eq 0) { return }
     $there = @($jobs | Where-Object { $Said[$_] -ne 'absent' })
-    if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix 'ears services install'; return }
+    if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'; return }
     $bad = @($jobs | Where-Object { $Said[$_] -ne 'running' } | ForEach-Object { '{0} {1}' -f $_.Substring(4), $Said[$_] })
     if ($bad.Count -gt 0) { Add-Row -Name 'Voice services' -State warn -Detail ('not all running: {0} (ears services status)' -f ($bad -join ', ')) }
     else { Add-Row -Name 'Voice services' -State ok -Detail ('{0} running' -f $jobs.Count) }
@@ -347,7 +354,7 @@ $CheckRows = @(
 # A step runs when a missing row names it; hooks runs whenever setup does
 # (install.sh turns the hooks on after setup).
 
-$InstallSteps = @('uv', 'psmux', 'git', 'claude', 'kit', 'plugins', 'setup', 'hooks')
+$InstallSteps = @('uv', 'psmux', 'git', 'claude', 'kit', 'plugins', 'setup', 'hooks', 'detector', 'voice')
 
 function Invoke-Step {
     param([string]$Say, [scriptblock]$Run)
@@ -355,10 +362,55 @@ function Invoke-Step {
     throw 'installing is not built yet'
 }
 
-# SessionKit-NATIVE's steps: placeholders that print the row's own Fix.
-function Install-Uv { Invoke-Step 'winget install --scope user astral-sh.uv' {} }
-function Install-Psmux { Invoke-Step 'winget install --scope user marlocarlo.psmux' {} }
-function Install-Git { Invoke-Step 'winget install --scope user Git.Git' {} }
+# A winget package for this account alone: no administrator. All three have a
+# user-scope installer (winget show --scope user, 2026-12-24).
+function Install-Package {
+    param([string]$Id)
+    $a = @('install', '--id', $Id, '--exact', '--source', 'winget', '--scope', 'user', '--silent',
+           '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    Invoke-Step ('winget {0}' -f ($a -join ' ')) {
+        $w = Find-Tool 'winget'
+        if (-not $w) { throw 'winget is not here: install "App Installer" from the Microsoft Store, then run this again' }
+        $r = Invoke-Tool $w $a
+        Update-Path
+        if ($r.Code -ne 0) { throw ('winget exit {0}: {1}' -f $r.Code, $r.Out.Trim()) }
+    }
+}
+
+# What an installer added to PATH reaches new windows, not this one: read it
+# again from where Windows keeps it. .local\bin is where uv puts its tools.
+function Update-Path {
+    $all = @($env:PATH -split ';')
+    foreach ($scope in @('User', 'Machine')) { $all += @([Environment]::GetEnvironmentVariable('Path', $scope) -split ';') }
+    $all += (Join-Path $env:USERPROFILE '.local\bin')
+    $seen = @{}
+    $env:PATH = (@($all | Where-Object { $_ -and -not $seen.ContainsKey($_.TrimEnd('\')) } | ForEach-Object { $seen[$_.TrimEnd('\')] = 1; $_ }) -join ';')
+}
+
+function Install-Uv { Install-Package 'astral-sh.uv' }
+function Install-Psmux { Install-Package 'marlocarlo.psmux' }
+function Install-Git { Install-Package 'Git.Git' }
+
+function Invoke-Ears {
+    param([string[]]$Arguments)
+    $e = Find-Tool 'ears'
+    if (-not $e) { throw 'ears is not on PATH: the kit step did not finish' }
+    $r = Invoke-Tool $e $Arguments
+    Write-Output $r.Out
+    if ($r.Code -ne 0) { throw ('ears {0}: exit {1}' -f ($Arguments -join ' '), $r.Code) }
+}
+
+# The Silero speech detector (2.3 MB), pinned by its checksum in ears itself.
+function Install-Detector { Invoke-Step 'ears install' { Invoke-Ears @('install') } }
+
+# Listening stays off: no --listen here, ever. The microphone check waits for a
+# sound nobody is asked to make, so it is off for this one command (install.sh).
+function Install-Voice {
+    Invoke-Step ('ears {0}' -f ($VoiceArguments -join ' ')) {
+        $env:EARS_MIC_CHECK_S = '0'
+        try { Invoke-Ears $VoiceArguments } finally { Remove-Item Env:\EARS_MIC_CHECK_S }
+    }
+}
 
 # Claude Code's own Windows installer (the PowerShell line its docs give).
 function Install-Claude { Invoke-Step 'irm https://claude.ai/install.ps1 | iex' {} }
@@ -372,8 +424,8 @@ function Install-Hooks { Invoke-Step 'pager settings hooks on' {} }
 
 function Get-NeededSteps {
     $named = @($script:Rows | Where-Object { $_.State -eq 'missing' -and $_.Step } | ForEach-Object { $_.Step })
+    if ($named -contains 'setup') { $named += 'hooks' }
     $need = @($InstallSteps | Where-Object { $named -contains $_ })
-    if (($need -contains 'setup') -and -not ($need -contains 'hooks')) { $need += 'hooks' }
     return ,$need
 }
 
