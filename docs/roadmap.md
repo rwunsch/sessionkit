@@ -41,3 +41,23 @@ Superlogical**, a terminal emulator and multiplexer in one.
 
 **Open:** its licence (proprietary) fits poorly as a hard dependency of an AGPL kit; it
 would be one backend among several, never the only one.
+
+**Assessment (2026-12-24, from third-party write-ups, beta era, not the official docs):**
+
+| Session Kit needs | tmux | psmux | Rex as reported |
+|---|---|---|---|
+| start a session in a pane | yes | yes | likely, not confirmed |
+| list panes with their process (session list matches by process chain) | `#{pane_pid}` | yes | `rex ls --json`; pids UNKNOWN |
+| stable pane ids | yes | no, they repeat per server | `-b <label-or-id>` |
+| read a pane's screen | `capture-pane` | yes | `rex capture` |
+| send keys and text | `send-keys` | yes | `rex send`, `rex send-key` |
+| native on Windows, macOS, Linux | macOS, Linux | Windows | macOS + Windows clients, server on Linux too |
+
+Benefit: Windows stops being the odd one out (psmux's repeating pane ids and missing mouse
+are what blocks sessionview's frame there); sessions outlive a closed window; it is aimed
+at agents reading and driving each other's panes. Cost and risk: proprietary and new;
+whether `rex ls --json` gives each pane's process id decides whether `session list` and pane
+state can work; sessionview's frame overlaps Rex's own UI; the real work is a multiplexer
+backend seam in sessiontools and sessionview (with or without Rex). Verdict: worth it as an
+optional backend, mainly for Windows, not as the base. Cheapest decisive step: install Rex
+on the laptop (needs Robert's yes) and test the five rows above, pane process ids first.
