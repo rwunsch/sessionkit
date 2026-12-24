@@ -174,6 +174,8 @@ function Test-WslKit {
         # WSL's own words for "nothing running" (English Windows); any other
         # failure, or another language, stays unsure.
         if ($l.Out -match 'no running distributions') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'WSL is not running'; return }
+        # A PC without WSL, or without a distribution: no WSL kit can run there.
+        if ($l.Out -match 'no installed distributions|is not installed') { Add-Row -Name 'Session Kit in WSL' -State info -Detail 'no WSL distribution installed'; return }
         Add-WslUnsure ('wsl --list exit {0}' -f $l.Code); return
     }
     $running = @($l.Out -split "`r?`n" | Where-Object { $_.Trim() })
@@ -216,13 +218,35 @@ function Test-Kit {
     }
 }
 
+# Mail search (notmuch) is not on Windows yet (Robert's decision for the
+# start), so on Windows these two setup steps are always left: setup counts as
+# done when they are the only ones, and an info row says search is missing.
+$MailSearchSteps = @('notmuch-profile', 'notmuch-index')
+
+# The ids of the steps setup leaves, from its "  N. ID (STATE): DETAIL" lines.
+function Get-SetupLeft {
+    param([string]$Out)
+    return ,@($Out -split "`r?`n" | ForEach-Object { if ($_ -match '^\s*\d+\.\s+(\S+)\s+\(') { $Matches[1] } })
+}
+
+# True when setup left steps and every one of them is mail search.
+function Test-OnlySearchLeft {
+    param([string[]]$Ids)
+    if ($Ids.Count -eq 0) { return $false }
+    return (@($Ids | Where-Object { $MailSearchSteps -notcontains $_ }).Count -eq 0)
+}
+
 # Setup is done when its dry run exits 0; 4 means mail steps are left.
 function Test-Setup {
     $sk = Find-Tool 'sessionkit'
     if (-not $sk) { Add-Row -Name 'Session Kit setup' -State missing -Detail 'needs Session Kit first' -Fix 'sessionkit setup' -Step 'setup'; return }
-    $code = (Invoke-Tool $sk @('setup', '--dry-run')).Code
+    $r = Invoke-Tool $sk @('setup', '--dry-run')
+    $code = $r.Code
     if ($code -eq 0) {
         Add-Row -Name 'Session Kit setup' -State ok -Detail 'done'
+    } elseif (($code -eq $SetupStepsLeft) -and (Test-OnlySearchLeft (Get-SetupLeft $r.Out))) {
+        Add-Row -Name 'Session Kit setup' -State ok -Detail 'done'
+        Add-Row -Name 'Mail search' -State info -Detail 'not available on Windows yet (notmuch); mail itself works'
     } elseif ($code -eq $SetupStepsLeft) {
         Add-Row -Name 'Session Kit setup' -State missing -Detail 'mail steps left' -Fix 'sessionkit setup' -Step 'setup'
     } else {
@@ -563,7 +587,11 @@ function Install-Plugins {
 function Install-Setup {
     Invoke-Step 'sessionkit setup' {
         $code = Invoke-Shown 'sessionkit' @('setup') -Allowed @(0, $SetupStepsLeft)
-        if ($code -eq $SetupStepsLeft) { $script:Left += 'mail steps from sessionkit setup (listed above)' }
+        if ($code -eq $SetupStepsLeft) {
+            $ids = Get-SetupLeft (Invoke-Tool (Find-Tool 'sessionkit') @('setup', '--dry-run')).Out
+            if (Test-OnlySearchLeft $ids) { $script:Left += 'mail search is not available on Windows yet (notmuch); mail itself works' }
+            else { $script:Left += 'mail steps from sessionkit setup (listed above)' }
+        }
     }
 }
 
