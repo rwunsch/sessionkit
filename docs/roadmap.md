@@ -90,9 +90,10 @@ started through Rex keeps Claude Code's hooks and Git Bash working. Notes: `rex 
 at boot, so it was not used; even with `--state-dir`, Rex wrote `~/.local/state/rex`
 (host-id, machine-owner), which was removed after the test.
 
-**Decision 2026-12-24 (Robert): not open source, so not a backend to build on.** Rex is
-free but proprietary: its terms can change, there is no source to fix or fork, and it cannot
-ship inside the AGPL kit. It stays on the watch list only. What carries over is the lesson
-of the test, not Rex: a multiplexer backend seam in sessiontools and sessionview, so psmux
-(MIT) on Windows and tmux elsewhere can be swapped, and an open multiplexer with stable pane
-ids and a process query (as Rex's `block call process`) can be added later.
+**Decision 2026-12-24 (Robert): optional backend only, because it is not open source.**
+Rex is free but proprietary: its terms can change, there is no source to fix or fork, and it
+cannot ship inside the AGPL kit. So it may be an optional backend that a person installs
+themselves, never bundled and never required; the kit must run fully on open multiplexers
+(tmux; psmux, MIT, on Windows). The work that makes that possible is a multiplexer backend
+seam in sessiontools and sessionview; Rex would be one adapter behind it (stable block ids,
+`rex block call process` for pane processes), as could another open multiplexer later.
