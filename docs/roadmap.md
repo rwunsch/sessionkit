@@ -76,7 +76,16 @@ state dir, `--restore=false`, CLI with `--autostart=false`), then stopped and re
 
 So the decisive question is answered: Session Kit can find which block a session runs in
 (one `process` call per block, or `REX_BLOCK` from the process's environment on Linux and
-macOS). Not tested yet: the Windows server and client, mouse and UI, and attaching a
-client. Notes: `rex server install` (the default of the --user script) sets up a service
+macOS).
+
+**Tested on native Windows the same day**, `rex-windows-amd64.zip` 1.0.1 (SHA-256 checked;
+the zip holds rex.exe and Microsoft's OpenConsole.exe; no MSI, no admin, no winget source),
+an isolated foreground server on its own named pipe and state dir: `rex new ... -- pwsh`
+works; block ids are UUIDs; `rex block call -b ID process` gives the foreground pid and path
+(pwsh.exe); `rex send` + `send-key enter` runs a command and `rex capture` reads it back
+with UTF-8 intact; `send-key ctrl+c` interrupts a running `Start-Sleep 30`. All five rows
+hold on Windows too (n=1 each). It also wrote `%LOCALAPPDATA%\rex\host-id` outside the
+state dir (removed). Not tested yet: mouse and UI, attaching a client, and whether a session
+started through Rex keeps Claude Code's hooks and Git Bash working. Notes: `rex server install` (the default of the --user script) sets up a service
 at boot, so it was not used; even with `--state-dir`, Rex wrote `~/.local/state/rex`
 (host-id, machine-owner), which was removed after the test.
