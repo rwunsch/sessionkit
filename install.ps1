@@ -23,6 +23,9 @@ param(
     [switch]$Help
 )
 
+# What PowerShell could not bind to a parameter above (an unknown or mistyped option).
+$script:Unknown = @($args)
+
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
@@ -689,11 +692,25 @@ function Invoke-Checks {
 
 function Main {
     if ($Help) {
+        Write-Output 'Start it with:  powershell -ExecutionPolicy Bypass -File install.ps1 -Check'
+        Write-Output '(that lets this one file run; your execution policy is not changed)'
+        Write-Output ''
         Write-Output 'install.ps1 -Check    the doctor: what is there, what is missing; changes nothing'
         Write-Output 'install.ps1 -DryRun   the checks, then each install step it would run; runs none'
         Write-Output 'install.ps1           the checks, one question, then the install (-Yes answers it)'
         Write-Output '  -Source FOLDER      install the kit from local package folders instead of PyPI'
         $script:ExitCode = $Exit.Ok; return
+    }
+    # Without [CmdletBinding()] PowerShell puts an unknown option in $args and runs on,
+    # (captured at the top as $script:Unknown),
+    # so a typo such as -Chek would reach the install question. Refuse it instead.
+    if ($script:Unknown.Count -gt 0) {
+        Write-Output ('Unknown option: {0}. See: install.ps1 -Help' -f ($script:Unknown -join ' '))
+        $script:ExitCode = $Exit.Refused; return
+    }
+    if ($Source -and -not (Test-Path -LiteralPath $Source -PathType Container)) {
+        Write-Output ('-Source {0}: no such folder. Give the folder that holds the package folders (each with a pyproject.toml).' -f $Source)
+        $script:ExitCode = $Exit.Refused; return
     }
     # Folders made from an elevated prompt were closed to the person's own
     # processes (validation log V224, V228), so it never runs as administrator.
@@ -712,7 +729,7 @@ function Main {
     $missing = @($script:Rows | Where-Object { $_.State -eq 'missing' }).Count
     if ($missing -gt 0) {
         Write-Output ''
-        Write-Output ('{0} missing.' -f $missing)
+        Write-Output ('{0} missing. To add them: install.ps1   (or install.ps1 -DryRun to see each step first)' -f $missing)
         $script:ExitCode = $Exit.Missing; return
     }
     $script:ExitCode = $Exit.Ok
