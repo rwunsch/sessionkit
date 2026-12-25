@@ -415,6 +415,20 @@ function Test-SpeechPorts {
     }
 }
 
+# The voice's capture libraries, imported in the kit's own python: a kit can be
+# installed and still never listen when they are missing.
+function Test-KitImports {
+    $py = Get-KitPython
+    if (-not $py) { return }
+    $r = Invoke-Tool $py @('-c', 'import scipy, onnxruntime, webrtcvad')
+    if ($r.Code -eq 0) {
+        Add-Row -Name 'Voice libraries' -State ok -Detail 'scipy, onnxruntime, webrtcvad'
+    } else {
+        $why = @($r.Out -split "`r?`n" | Where-Object { $_ -match 'Error' } | Select-Object -Last 1)
+        Add-Row -Name 'Voice libraries' -State missing -Detail ('the kit cannot listen: {0}' -f ($why -join '')) -Fix ("uv tool install --reinstall --python {0} sessionkit" -f $KitPython) -Step 'kit'
+    }
+}
+
 $CheckRows = @(
     'Test-Uv',
     'Test-VcRuntime',
@@ -427,6 +441,7 @@ $CheckRows = @(
     'Test-Hooks',
     'Test-Plugins',
     'Test-Voice',
+    'Test-KitImports',
     'Test-SpeechPorts',
     'Test-VoiceNote'
 )
@@ -547,16 +562,43 @@ function Install-Claude {
     Add-LocalBinToPath
 }
 
+# The extras sessionkit asks for (sessionvoice[capture], sessionphone[media],
+# settled[kit]). An override line replaces the requirement whole, so without its
+# extras the voice's capture libraries (scipy, onnxruntime, webrtcvad) are left
+# out (SessionKit-NATIVE, VM, 2026-12-25). Read from the source's own sessionkit
+# pyproject.toml when it is there, else these.
+$KitExtrasDefault = @{ sessionvoice = 'capture'; sessionphone = 'media'; settled = 'kit' }
+
+function Get-KitExtras {
+    param([string]$Root)
+    $out = @{}
+    foreach ($k in $KitExtrasDefault.Keys) { $out[$k] = $KitExtrasDefault[$k] }
+    $pp = Join-Path $Root 'sessionkit\pyproject.toml'
+    if (Test-Path -LiteralPath $pp) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($pp), '"([A-Za-z0-9_.-]+)\[([A-Za-z0-9_,.-]+)\]')) {
+            $out[$m.Groups[1].Value] = $m.Groups[2].Value
+        }
+    }
+    return $out
+}
+
 # From PyPI, or with -Source FOLDER from local package folders (one folder per
 # package with a pyproject.toml, as docs-local kit-src.sh makes them): each one
 # overrides the package of its name, and a sessionkit folder is installed itself.
 function Get-KitArguments {
-    $a = @('tool', 'install', '--python', $KitPython)
+    # --reinstall: the kit step also runs when the kit is there but incomplete
+    # (Test-KitImports); a plain install would say "already installed" and do nothing.
+    $a = @('tool', 'install', '--reinstall', '--python', $KitPython)
     if (-not $Source) { return ,($a + @('sessionkit')) }
     $root = (Resolve-Path -LiteralPath $Source).Path
     $pkgs = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'pyproject.toml') })
     if ($pkgs.Count -eq 0) { throw ('no package folders (with pyproject.toml) in {0}' -f $root) }
-    $lines = @($pkgs | ForEach-Object { '{0} @ file:///{1}' -f $_.Name, ($_.FullName -replace '\\', '/') })
+    $extras = Get-KitExtras $root
+    $lines = @($pkgs | ForEach-Object {
+        $name = $_.Name
+        if ($extras.ContainsKey($name)) { $name = '{0}[{1}]' -f $name, $extras[$name] }
+        '{0} @ file:///{1}' -f $name, ($_.FullName -replace '\\', '/')
+    })
     $over = Join-Path $env:TEMP 'sessionkit-overrides.txt'
     $a += @('--overrides', $over)
     $kit = @($pkgs | Where-Object { $_.Name -eq 'sessionkit' })
