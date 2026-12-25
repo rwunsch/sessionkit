@@ -261,7 +261,7 @@ function Test-Setup {
 # install.sh does not ask the pager in --check either: the installer turns the
 # hooks on after setup.
 function Test-Hooks {
-    Add-Row -Name 'Mail hooks' -State info -Detail 'turned on by the installer after setup; not checked here'
+    Add-Row -Name 'Mail hooks' -State info -Detail 'turned on by every install run; not checked here'
 }
 
 function Test-Plugins {
@@ -397,6 +397,12 @@ function Add-VoiceServiceRow {
     if ($jobs.Count -eq 0) { return }
     $there = @($jobs | Where-Object { $Said[$_] -ne 'absent' })
     if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'; return }
+    $absent = @($jobs | Where-Object { $Said[$_] -eq 'absent' } | ForEach-Object { $_.Substring(4) })
+    if ($absent.Count -gt 0) {
+        # A voice step that stopped half way: install the rest on the next run.
+        Add-Row -Name 'Voice services' -State missing -Detail ('partly installed, not there: {0}' -f ($absent -join ', ')) -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'
+        return
+    }
     $bad = @($jobs | Where-Object { $Said[$_] -ne 'running' } | ForEach-Object { '{0} {1}' -f $_.Substring(4), $Said[$_] })
     if ($bad.Count -gt 0) { Add-Row -Name 'Voice services' -State warn -Detail ('not all running: {0} (ears services status)' -f ($bad -join ', ')) }
     else { Add-Row -Name 'Voice services' -State ok -Detail ('{0} running' -f $jobs.Count) }
@@ -468,12 +474,23 @@ function Invoke-Step {
 # This adds it to the user's own PATH, once; the question says so first.
 function Add-LocalBinToPath {
     $bin = Join-Path $env:USERPROFILE '.local\bin'
-    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not $user) { $user = '' }
-    $have = @($user -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $bin.TrimEnd('\')
+    $expanded = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $expanded) { $expanded = '' }
+    $have = @($expanded -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $bin.TrimEnd('\')
     if ($have) { return }
     Invoke-Step ('add {0} to your user PATH' -f $bin) {
-        [Environment]::SetEnvironmentVariable('Path', (($user.TrimEnd(';') + ';' + $bin).TrimStart(';')), 'User')
+        # The raw value, %VAR% entries unexpanded, written back as an expandable
+        # string: [Environment]::SetEnvironmentVariable would freeze %USERPROFILE%
+        # and %JAVA_HOME% entries into fixed paths.
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        try {
+            $raw = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $key.SetValue('Path', (($raw.TrimEnd(';') + ';' + $bin).TrimStart(';')), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        } finally { $key.Close() }
+        # Tell running programs (Explorer) that the environment changed: setting a
+        # dummy user variable broadcasts WM_SETTINGCHANGE, then it is removed.
+        [Environment]::SetEnvironmentVariable('SESSIONKIT_PATH_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('SESSIONKIT_PATH_REFRESH', $null, 'User')
         Update-Path
     }
 }
@@ -560,6 +577,7 @@ function Install-Claude {
         if ($LASTEXITCODE -ne 0) { throw ('the Claude Code installer: exit {0}' -f $LASTEXITCODE) }
     }
     Add-LocalBinToPath
+    if (-not $DryRun) { Update-Path }
 }
 
 # The extras sessionkit asks for (sessionvoice[capture], sessionphone[media],
@@ -651,7 +669,12 @@ function Install-Hooks {
 
 function Get-NeededSteps {
     $named = @($script:Rows | Where-Object { $_.State -eq 'missing' -and $_.Step } | ForEach-Object { $_.Step })
-    if ($named -contains 'setup') { $named += 'hooks' }
+    # -Source means "install these folders": the kit step runs even over a kit
+    # that is there, or the old code would stay.
+    if ($Source) { $named += 'kit' }
+    # The hooks step is cheap and never fails: it runs with any other step, so a
+    # setup finished by hand (or a window closed after setup) still gets it.
+    if ($named.Count -gt 0) { $named += 'hooks' }
     $need = @($InstallSteps | Where-Object { $named -contains $_ })
     return ,$need
 }
@@ -754,12 +777,19 @@ function Main {
         Write-Output ('-Source {0}: no such folder. Give the folder that holds the package folders (each with a pyproject.toml).' -f $Source)
         $script:ExitCode = $Exit.Refused; return
     }
+    if ($Source -and -not @(Get-ChildItem -LiteralPath $Source -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'pyproject.toml') })) {
+        Write-Output ('-Source {0}: no package folders in it (folders with a pyproject.toml, such as sessionkit).' -f $Source)
+        $script:ExitCode = $Exit.Refused; return
+    }
     # Folders made from an elevated prompt were closed to the person's own
     # processes (validation log V224, V228), so it never runs as administrator.
     if (Test-IsAdmin) {
         Write-Output 'Please run this from a normal PowerShell, not as administrator.'
         $script:ExitCode = $Exit.Refused; return
     }
+    # A window opened before an earlier run added tools still has the old PATH;
+    # this changes only this process's copy.
+    Update-Path
     Invoke-Checks
     Write-Rows
     if ($DryRun) {
