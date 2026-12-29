@@ -40,13 +40,15 @@ $SetupStepsLeft = 4
 # The WSL kit's keeper: when it runs, a native kit would hear and answer too.
 $WslKeeper = 'dev.sessionkit.voice.ears-keeper.service'
 # The voice jobs: the keeper, the mouth, the mail job, the sounds. The speech
-# servers stay in WSL for now. --agent is added by Get-VoiceArguments: the seat
-# already set up on this machine, else install.sh's first seat.
+# servers stay in WSL for now. Get-VoiceArguments adds who is woken and who gets
+# the keeper's notices: on a first install install.sh's first seat, on an
+# upgrade exactly what is set up already.
 $VoiceArguments = @('services', 'install', '--only', 'keeper,mouth,mail,sounds')
 $FirstSeat = 'claude'
-# Set by Test-Voice: the seat the keeper already notifies, and whether voice
-# jobs are installed (an upgrade re-registers them).
-$script:VoiceSeat = $null
+# Set by Test-Voice: the wake file's seats, the keeper's EARS_NOTIFY, and
+# whether any voice job is installed (then this run is an upgrade).
+$script:VoiceSeats = @()
+$script:VoiceNotify = $null
 $script:VoiceInstalled = $false
 $Exit = @{ Ok = 0; Missing = 1; Refused = 2; Failed = 3 }
 # Main sets this; its own Write-Output lines must not become its return value.
@@ -368,20 +370,27 @@ def tasks():
 if os.name == 'nt': say('priority want', tasks)
 '@
 
-# The --agent seat: the one the keeper already notifies, else the only seat in the
-# wake file, else the first seat. A re-run without --agent keeps the wake seat
-# but drops the keeper's notices (EARS_NOTIFY), so it is never left out.
+# Who is woken and who gets the keeper's notices. --agent NAME sets both: it
+# ADDS NAME as a wake seat and sends notices to it. So an upgrade (any voice job
+# there) never passes --agent: it keeps the wake file's seats as they are (or
+# --no-agent when there are none, a setup meant to wake nobody) and passes the
+# notice address it had with --notify; left out, EARS_NOTIFY would be dropped.
+# A first install wakes the one seat the wake file names, else the first seat.
 function Get-VoiceArguments {
-    $seat = $FirstSeat
-    if ($script:VoiceSeat) { $seat = $script:VoiceSeat }
-    return ,@($VoiceArguments + @('--agent', $seat))
+    $more = @()
+    if ($script:VoiceInstalled) {
+        if ($script:VoiceSeats.Count -eq 0) { $more += '--no-agent' }
+        if ($script:VoiceNotify) { $more += @('--notify', $script:VoiceNotify) }
+    }
+    elseif ($script:VoiceSeats.Count -eq 1) { $more = @('--agent', $script:VoiceSeats[0]) }
+    elseif ($script:VoiceSeats.Count -eq 0) { $more = @('--agent', $FirstSeat) }
+    return ,@($VoiceArguments + $more)
 }
 
 function Set-VoiceSeat {
     param($Said)
-    if ($Said['seat notify']) { $script:VoiceSeat = $Said['seat notify']; return }
-    $s = @(($Said['seats'] -split ',') | Where-Object { $_ })
-    if ($s.Count -eq 1) { $script:VoiceSeat = $s[0] }
+    $script:VoiceSeats = @(($Said['seats'] -split ',') | Where-Object { $_ })
+    if ($Said['seat notify']) { $script:VoiceNotify = $Said['seat notify'] }
 }
 
 # Task Scheduler's priority of each kit voice task, against the one the kit
@@ -452,6 +461,7 @@ function Add-VoiceServiceRow {
     $jobs = @($Said.Keys | Where-Object { $_ -like 'job *' } | Sort-Object)
     if ($jobs.Count -eq 0) { return }
     $there = @($jobs | Where-Object { $Said[$_] -ne 'absent' })
+    $script:VoiceInstalled = ($there.Count -gt 0)
     if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'; return }
     $absent = @($jobs | Where-Object { $Said[$_] -eq 'absent' } | ForEach-Object { $_.Substring(4) })
     if ($absent.Count -gt 0) {
@@ -459,7 +469,6 @@ function Add-VoiceServiceRow {
         Add-Row -Name 'Voice services' -State missing -Detail ('partly installed, not there: {0}' -f ($absent -join ', ')) -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'
         return
     }
-    $script:VoiceInstalled = $true
     $old = Get-OutdatedVoiceTasks $Said
     if ($old.Count -gt 0) {
         # Installed by an older kit: the voice step registers them again (it
