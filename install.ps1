@@ -40,8 +40,14 @@ $SetupStepsLeft = 4
 # The WSL kit's keeper: when it runs, a native kit would hear and answer too.
 $WslKeeper = 'dev.sessionkit.voice.ears-keeper.service'
 # The voice jobs: the keeper, the mouth, the mail job, the sounds. The speech
-# servers stay in WSL for now. The seat it wakes is install.sh's.
-$VoiceArguments = @('services', 'install', '--only', 'keeper,mouth,mail,sounds', '--agent', 'claude')
+# servers stay in WSL for now. --agent is added by Get-VoiceArguments: the seat
+# already set up on this machine, else install.sh's first seat.
+$VoiceArguments = @('services', 'install', '--only', 'keeper,mouth,mail,sounds')
+$FirstSeat = 'claude'
+# Set by Test-Voice: the seat the keeper already notifies, and whether voice
+# jobs are installed (an upgrade re-registers them).
+$script:VoiceSeat = $null
+$script:VoiceInstalled = $false
 $Exit = @{ Ok = 0; Missing = 1; Refused = 2; Failed = 3 }
 # Main sets this; its own Write-Output lines must not become its return value.
 $script:ExitCode = 0
@@ -346,13 +352,62 @@ def version():
     from importlib.metadata import version as v
     return v('sessionmail')
 say('mail version', version)
+def notify():
+    j = current().job(services._label('keeper')) or {}
+    return (j.get('EnvironmentVariables') or {}).get('EARS_NOTIFY') or ''
+say('seat notify', notify)
+def seats():
+    from ears import wake
+    return ','.join(sorted(wake.seats()))
+say('seats', seats)
+def tasks():
+    from sessionplatform.services import schtasks
+    for name in ('keeper', 'mouth', 'mail', 'ears-sounds', 'mouth-sounds'):
+        print('task ' + name, schtasks.task_name(services._label(name)), sep='\t')
+    return schtasks.PRIORITY
+if os.name == 'nt': say('priority want', tasks)
 '@
+
+# The --agent seat: the one the keeper already notifies, else the only seat in the
+# wake file, else the first seat. A re-run without --agent keeps the wake seat
+# but drops the keeper's notices (EARS_NOTIFY), so it is never left out.
+function Get-VoiceArguments {
+    $seat = $FirstSeat
+    if ($script:VoiceSeat) { $seat = $script:VoiceSeat }
+    return ,@($VoiceArguments + @('--agent', $seat))
+}
+
+function Set-VoiceSeat {
+    param($Said)
+    if ($Said['seat notify']) { $script:VoiceSeat = $Said['seat notify']; return }
+    $s = @(($Said['seats'] -split ',') | Where-Object { $_ })
+    if ($s.Count -eq 1) { $script:VoiceSeat = $s[0] }
+}
+
+# Task Scheduler's priority of each kit voice task, against the one the kit
+# registers (sessionplatform's schtasks.PRIORITY). Windows leaves <Priority>
+# out of a task's XML when it is 7, so ask Get-ScheduledTask, not the XML.
+function Get-OutdatedVoiceTasks {
+    param($Said)
+    if (-not $Said['priority want']) { return ,@() }
+    $want = [int]$Said['priority want']
+    $old = @()
+    foreach ($k in @($Said.Keys | Where-Object { $_ -like 'task *' })) {
+        $full = $Said[$k]
+        $at = $full.LastIndexOf('\')
+        try { $t = Get-ScheduledTask -TaskPath $full.Substring(0, $at + 1) -TaskName $full.Substring($at + 1) -ErrorAction Stop }
+        catch { continue }
+        $p = [int]$t.Settings.Priority
+        if ($p -ne $want) { $old += ('{0} priority {1}' -f $k.Substring(5), $p) }
+    }
+    return ,$old
+}
 
 function Test-Voice {
     $py = Get-KitPython
     if (-not $py) {
         Add-Row -Name 'Speech detector' -State missing -Detail 'needs Session Kit first' -Fix 'ears install' -Step 'detector'
-        Add-Row -Name 'Voice services' -State missing -Detail 'needs Session Kit first' -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'
+        Add-Row -Name 'Voice services' -State missing -Detail 'needs Session Kit first' -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'
         return
     }
     $r = Invoke-Tool $py @('-B', '-c', $VoiceProbe)
@@ -375,6 +430,7 @@ function Test-Voice {
     if ($said['model']) { Add-Row -Name 'Speech detector' -State ok -Detail $said['model'] }
     elseif ($said.ContainsKey('model')) { Add-Row -Name 'Speech detector' -State missing -Detail 'the Silero model is not there' -Fix 'ears install' -Step 'detector' }
     Add-MailProgramRow $said
+    Set-VoiceSeat $said
     Add-VoiceServiceRow $said
 }
 
@@ -396,11 +452,19 @@ function Add-VoiceServiceRow {
     $jobs = @($Said.Keys | Where-Object { $_ -like 'job *' } | Sort-Object)
     if ($jobs.Count -eq 0) { return }
     $there = @($jobs | Where-Object { $Said[$_] -ne 'absent' })
-    if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'; return }
+    if ($there.Count -eq 0) { Add-Row -Name 'Voice services' -State missing -Detail 'none installed' -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'; return }
     $absent = @($jobs | Where-Object { $Said[$_] -eq 'absent' } | ForEach-Object { $_.Substring(4) })
     if ($absent.Count -gt 0) {
         # A voice step that stopped half way: install the rest on the next run.
-        Add-Row -Name 'Voice services' -State missing -Detail ('partly installed, not there: {0}' -f ($absent -join ', ')) -Fix ('ears {0}' -f ($VoiceArguments -join ' ')) -Step 'voice'
+        Add-Row -Name 'Voice services' -State missing -Detail ('partly installed, not there: {0}' -f ($absent -join ', ')) -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'
+        return
+    }
+    $script:VoiceInstalled = $true
+    $old = Get-OutdatedVoiceTasks $Said
+    if ($old.Count -gt 0) {
+        # Installed by an older kit: the voice step registers them again (it
+        # replaces a task; the microphone is off for a few seconds meanwhile).
+        Add-Row -Name 'Voice services' -State missing -Detail ('installed by an older kit: {0} (wants {1})' -f ($old -join ', '), $Said['priority want']) -Fix ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) -Step 'voice'
         return
     }
     $bad = @($jobs | Where-Object { $Said[$_] -ne 'running' } | ForEach-Object { '{0} {1}' -f $_.Substring(4), $Said[$_] })
@@ -546,9 +610,10 @@ function Install-Detector { Invoke-Step 'ears install' { Invoke-Ears @('install'
 # Listening stays off: no --listen here, ever. The microphone check waits for a
 # sound nobody is asked to make, so it is off for this one command (install.sh).
 function Install-Voice {
-    Invoke-Step ('ears {0}' -f ($VoiceArguments -join ' ')) {
+    if ($script:VoiceInstalled) { Write-Output '  The voice jobs are replaced: the microphone stops listening for a few seconds.' }
+    Invoke-Step ('ears {0}' -f ((Get-VoiceArguments) -join ' ')) {
         $env:EARS_MIC_CHECK_S = '0'
-        try { Invoke-Ears $VoiceArguments } finally { Remove-Item Env:\EARS_MIC_CHECK_S }
+        try { Invoke-Ears (Get-VoiceArguments) } finally { Remove-Item Env:\EARS_MIC_CHECK_S }
     }
 }
 
@@ -672,6 +737,9 @@ function Get-NeededSteps {
     # -Source means "install these folders": the kit step runs even over a kit
     # that is there, or the old code would stay.
     if ($Source) { $named += 'kit' }
+    # New code may register its tasks differently: re-register voice jobs that
+    # are there (never install voice for the first time only because of -Source).
+    if ($Source -and $script:VoiceInstalled) { $named += 'voice' }
     # The hooks step is cheap and never fails: it runs with any other step, so a
     # setup finished by hand (or a window closed after setup) still gets it.
     if ($named.Count -gt 0) { $named += 'hooks' }
